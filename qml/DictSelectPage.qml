@@ -1,15 +1,31 @@
 import QtQuick 2.12
-import QtGraphicalEffects 1.12
 import "components"
 
 // 词库选择：卡片式列表，点选即切换当前词库。
 Item {
     id: root
+    objectName: "dictSelectPage"
     property var theme
     signal back()
 
-    function reload() { listView.model = wordController ? wordController.dictList() : []; }
-    Component.onCompleted: reload()
+    property bool ready: false
+    property string modelKey: ""
+    function reload() {
+        if (!ready || !visible) return;
+        var next = wordController ? wordController.dictList() : [];
+        var key = JSON.stringify(next);
+        if (key === modelKey) return;
+        modelKey = key;
+        listView.model = next;
+        // 打开时一次排好首屏，屏幕外的条目仍由 ListView 按需创建。
+        listView.forceLayout();
+    }
+    Component.onCompleted: { ready = true; reload(); }
+    onVisibleChanged: if (visible) reload()
+    Connections {
+        target: wordController
+        function onDictChanged() { if (root.visible) Qt.callLater(root.reload); }
+    }
 
     ListView {
         id: listView
@@ -33,12 +49,12 @@ Item {
                 width: parent.width
                 title: "选择词库"
                 rightText: listView.count + " 本"
-                onBack: root.back()
+                onBackClicked: root.back()
             }
         }
 
         delegate: Rectangle {
-            id: dictItem
+            objectName: "dictItem" + index
             width: listView.width
             height: 56
             radius: 7
@@ -46,29 +62,9 @@ Item {
             border.width: modelData.current ? 2 : 1
             border.color: modelData.current ? (theme ? theme.accent : "#78D6C6")
                                             : (theme ? theme.border : "#2B3646")
-            clip: true
-            layer.enabled: true
-            layer.smooth: true
-            layer.effect: OpacityMask {
-                maskSource: Rectangle {
-                    width: dictItem.width
-                    height: dictItem.height
-                    radius: dictItem.radius
-                }
-            }
-            scale: dictArea.pressed ? 0.985 : (dictArea.containsMouse ? 1.01 : 1.0)
+            scale: dictArea.pressed ? 0.985 : 1.0
 
-            Behavior on border.color { ColorAnimation { duration: 180; easing.type: Easing.OutCubic } }
             Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-
-            Rectangle {
-                anchors.left: parent.left
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                width: 4
-                color: modelData.current ? (theme ? theme.accent : "#78D6C6")
-                                         : (theme ? theme.surfaceGlass : "#202C39")
-            }
 
             Column {
                 anchors.fill: parent
@@ -124,13 +120,7 @@ Item {
             MouseArea {
                 id: dictArea
                 anchors.fill: parent
-                hoverEnabled: true
-                onClicked: {
-                    if (wordController && wordController.selectDict(modelData.dictId)) {
-                        root.reload();
-                        root.back();
-                    }
-                }
+                onClicked: if (wordController && wordController.selectDict(modelData.dictId)) root.back()
             }
         }
 

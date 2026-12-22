@@ -1,184 +1,122 @@
 import QtQuick 2.12
-import QtGraphicalEffects 1.12
 import "components"
 
-Flickable {
+// 结算页：自绘对勾图标 + 统计卡片 + 返回主页
+Item {
     id: root
     property var theme
     signal done()
+    signal requestExtraStudy(int count)
 
-    readonly property var summary: wordController ? wordController.currentSummary : ({})
-    readonly property real accuracy: summary.accuracy ? summary.accuracy : 0
-    readonly property int accuracyPercent: Math.round(accuracy * 100)
-    readonly property bool isStudySummary: summary.kind === "study"
-
-    contentWidth: width
-    contentHeight: Math.max(height + 1, col.height + 14)
-    clip: true
-    boundsBehavior: Flickable.StopAtBounds
+    readonly property var s: wordController ? wordController.currentSummary : ({})
+    readonly property int total: s.total || 0
+    readonly property int correct: s.correct || 0
+    readonly property int wrong: s.wrong || 0
+    readonly property bool canAddNew: wordController && !wordController.hasUnfinishedStudy
+                                     && wordController.newRemainingCount === 0
+                                     && wordController.totalWords > wordController.learnedCount
 
     Column {
-        id: col
-        x: 10
-        y: 7
-        width: root.width - 20
-        spacing: 6
+        anchors.centerIn: parent
+        width: parent.width - 28
+        spacing: 10
 
-        TopBar {
-            theme: root.theme
-            width: parent.width
-            title: summary.title ? summary.title : "本轮完成"
-            rightText: (summary.due ? summary.due : 0) + " 个待复习"
-            onBack: root.done()
-        }
-
-        Rectangle {
-            id: summaryCard
-            width: parent.width
-            height: 64
-            radius: 7
-            color: theme ? theme.surface : "#141A22"
-            border.width: 1
-            border.color: theme ? theme.border : "#2B3646"
-            clip: true
-            layer.enabled: true
-            layer.smooth: true
-            layer.effect: OpacityMask {
-                maskSource: Rectangle {
-                    width: summaryCard.width
-                    height: summaryCard.height
-                    radius: summaryCard.radius
-                }
-            }
+        Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: 8
 
             Rectangle {
-                anchors.left: parent.left
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                width: 4
-                color: root.accuracy >= 0.8
-                       ? (theme ? theme.success : "#8CD879")
-                       : (theme ? theme.accentAlt : "#F0B45A")
-            }
-
-            Rectangle {
-                width: 90
-                height: parent.height + 22
-                anchors.right: parent.right
-                color: theme ? theme.accentSoft : "#163733"
-                opacity: 0.34
-                rotation: -10
-            }
-
-            Column {
-                anchors.left: parent.left
-                anchors.leftMargin: 14
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 2
-                Text {
-                    text: root.isStudySummary
-                          ? ("完成 " + (summary.total ? summary.total : 0) + " 个新词")
-                          : ("完成 " + (summary.total ? summary.total : 0) + " 个复习词")
-                    color: theme ? theme.textPrimary : "#F4F7F8"
-                    font.family: theme ? theme.fontFamily : "sans-serif"
-                    font.pixelSize: 19
-                    font.bold: true
-                    fontSizeMode: Text.HorizontalFit
-                    minimumPixelSize: 15
-                    width: parent.width - 92
-                    elide: Text.ElideRight
-                }
-                Text {
-                    text: root.isStudySummary
-                          ? "学得不错，接着进入下一次学习或复习吧"
-                          : ((summary.correct ? summary.correct : 0) + " 个答对，" +
-                             (summary.wrong ? summary.wrong : 0) + " 个答错")
-                    color: theme ? theme.textSecondary : "#A9B7C3"
-                    font.family: theme ? theme.fontFamily : "sans-serif"
-                    font.pixelSize: 10
-                    width: parent.width - 92
-                    wrapMode: Text.Wrap
+                width: 26
+                height: 26
+                radius: 13
+                color: theme.successSoft
+                border.width: 1
+                border.color: theme.success
+                AppIcon {
+                    anchors.centerIn: parent
+                    width: 18
+                    height: 18
+                    kind: "check"
+                    ink: theme.success
                 }
             }
 
             Text {
-                anchors.right: parent.right
-                anchors.rightMargin: 16
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.isStudySummary
-                      ? ((summary.due ? summary.due : 0) + " 待复习")
-                      : (root.accuracyPercent + "%")
-                color: root.isStudySummary
-                       ? (theme ? theme.accent : "#78D6C6")
-                       : (root.accuracy >= 0.8
-                          ? (theme ? theme.success : "#8CD879")
-                          : (theme ? theme.accentAlt : "#F0B45A"))
-                font.family: theme ? theme.fontFamily : "sans-serif"
-                font.pixelSize: 12
+                text: s.title || "本次学习完成"
+                color: theme.textPrimary
+                font.pixelSize: 15
                 font.bold: true
+                font.family: theme.fontFamily
             }
+        }
 
-            ProgressBar {
-                theme: root.theme
-                anchors.left: parent.left
-                anchors.leftMargin: 14
-                anchors.right: parent.right
-                anchors.rightMargin: 14
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 7
-                value: root.isStudySummary
-                       ? Math.min(1, (summary.due ? summary.due : 0) > 0 ? 1 : 0.35)
-                       : root.accuracy
-                fillColor: root.isStudySummary
-                           ? (theme ? theme.accent : "#78D6C6")
-                           : (root.accuracy >= 0.8
-                              ? (theme ? theme.success : "#8CD879")
-                              : (theme ? theme.accentAlt : "#F0B45A"))
+        Rectangle {
+            width: parent.width
+            height: 44
+            radius: 10
+            color: theme.surface
+            border.width: 1
+            border.color: theme.border
+
+            Row {
+                anchors.fill: parent
+                Repeater {
+                    model: [
+                        { label: "本次词数", value: root.total,   ink: theme.textPrimary },
+                        { label: "记住",     value: root.correct, ink: theme.success },
+                        { label: "重来",     value: root.wrong,   ink: theme.danger }
+                    ]
+                    delegate: Item {
+                        width: parent.width / 3
+                        height: parent.height
+                        Column {
+                            anchors.centerIn: parent
+                            spacing: 1
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: modelData.value
+                                color: modelData.ink
+                                font.pixelSize: 14
+                                font.bold: true
+                                font.family: theme.fontFamily
+                            }
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: modelData.label
+                                color: theme.textFaint
+                                font.pixelSize: 9
+                                font.family: theme.fontFamily
+                            }
+                        }
+                    }
+                }
             }
         }
 
         Row {
-            width: parent.width
+            anchors.horizontalCenter: parent.horizontalCenter
             spacing: 6
-            StatTile {
+            PillButton {
+                objectName: "summaryDone"
                 theme: root.theme
-                width: (parent.width - 12) / 3
-                height: 38
-                value: "" + (summary.total ? summary.total : 0)
-                label: root.isStudySummary ? "新词" : "复习词"
+                primary: !root.canAddNew
+                width: root.canAddNew ? 100 : 120
+                text: "返回主页"
+                onClicked: root.done()
             }
-            StatTile {
-                theme: root.theme
-                width: (parent.width - 12) / 3
-                height: 38
-                value: "" + (summary.due ? summary.due : 0)
-                label: "待复习"
-                accentColor: theme ? theme.accentAlt : "#F0B45A"
-            }
-            StatTile {
-                theme: root.theme
-                width: (parent.width - 12) / 3
-                height: 38
-                value: root.isStudySummary
-                       ? "" + (summary.correct ? summary.correct : 0)
-                       : "" + root.accuracyPercent
-                label: root.isStudySummary ? "巩固答对" : "正确率"
-                accentColor: root.isStudySummary
-                             ? (theme ? theme.success : "#8CD879")
-                             : (root.accuracy >= 0.8
-                                ? (theme ? theme.success : "#8CD879")
-                                : (theme ? theme.accent : "#78D6C6"))
+            Repeater {
+                model: root.canAddNew ? [5,10] : []
+                delegate: PillButton {
+                    objectName: "extraStudy" + modelData
+                    theme: root.theme
+                    primary: true
+                    width: 86
+                    text: "再学" + modelData + "个"
+                    onClicked: root.requestExtraStudy(modelData)
+                }
             }
         }
-
-        PillButton {
-            theme: root.theme
-            width: parent.width
-            primary: true
-            text: "完成"
-            onClicked: root.done()
-        }
-
-        Item { width: 1; height: 3 }
     }
 }

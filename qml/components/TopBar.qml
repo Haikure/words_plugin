@@ -1,71 +1,147 @@
 import QtQuick 2.12
 
+// 通用顶部栏：左自绘返回图标，中标题，右可选徽章/动作按钮。
 Item {
     id: root
     property var theme
     property string title: ""
     property string rightText: ""
+    property string actionIcon: ""
+    property string actionText: ""
+    property bool actionEnabled: true
     property bool showBack: true
-    signal back()
 
-    implicitHeight: 24
-    height: implicitHeight
+    signal backClicked()
+    signal actionClicked()
+
+    height: 30
 
     Rectangle {
         anchors.fill: parent
-        radius: 7
-        color: theme ? theme.surfaceGlass : "#202C39"
-        opacity: 0.78
-        border.width: 1
-        border.color: theme ? theme.border : "#2B3646"
+        color: theme.surface
+        opacity: 0.94
+        Rectangle {
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: 1
+            color: theme.border
+        }
     }
 
-    Text {
-        id: backIcon
+    // 返回按钮
+    Rectangle {
+        objectName: "topBarBack"
         visible: root.showBack
         anchors.left: parent.left
-        anchors.leftMargin: 8
+        anchors.leftMargin: 6
         anchors.verticalCenter: parent.verticalCenter
-        text: "‹"
-        color: theme ? theme.textPrimary : "#F4F7F8"
-        font.family: theme ? theme.fontFamily : "sans-serif"
-        font.pixelSize: 16
-        font.bold: true
+        width: 24
+        height: 22
+        radius: 6
+        color: backMa.pressed && backMa.containsMouse ? theme.surfaceRaised : "transparent"
+        scale: backMa.pressed && backMa.containsMouse ? 0.92 : 1.0
+        Behavior on scale { NumberAnimation { duration: 70 } }
+
+        AppIcon {
+            anchors.centerIn: parent
+            width: 14
+            height: 14
+            kind: "back"
+            ink: theme.textSecondary
+        }
+
+        MouseArea {
+            id: backMa
+            preventStealing: true
+            anchors.fill: parent
+            anchors.margins: -3
+            onClicked: root.backClicked()
+        }
     }
 
+    // 标题
     Text {
-        anchors.left: root.showBack ? backIcon.right : parent.left
-        anchors.leftMargin: root.showBack ? 5 : 8
-        anchors.right: rightLabel.visible ? rightLabel.left : parent.right
-        anchors.rightMargin: 6
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.centerIn: parent
+        width: parent.width - 120
+        horizontalAlignment: Text.AlignHCenter
         text: root.title
-        color: theme ? theme.textPrimary : "#F4F7F8"
-        font.family: theme ? theme.fontFamily : "sans-serif"
+        color: theme.textPrimary
         font.pixelSize: 12
         font.bold: true
+        font.family: theme.fontFamily
         elide: Text.ElideRight
     }
 
-    Text {
-        id: rightLabel
-        visible: root.rightText !== ""
+    // 右侧计数 + 动作按钮（如“斩”）
+    Row {
         anchors.right: parent.right
-        anchors.rightMargin: 8
+        anchors.rightMargin: 6
         anchors.verticalCenter: parent.verticalCenter
-        text: root.rightText
-        color: theme ? theme.accent : "#78D6C6"
-        font.family: theme ? theme.fontFamily : "sans-serif"
-        font.pixelSize: 10
-        font.bold: true
-    }
+        spacing: 5
 
-    MouseArea {
-        anchors.left: parent.left
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        width: 38
-        enabled: root.showBack
-        onClicked: root.back()
+        Rectangle {
+            visible: root.rightText !== ""
+            anchors.verticalCenter: parent.verticalCenter
+            height: 18
+            width: rightLbl.implicitWidth + 10
+            radius: 9
+            color: theme.accentSoft
+            border.width: 1
+            border.color: theme.accentLine
+
+            Text {
+                id: rightLbl
+                anchors.centerIn: parent
+                text: root.rightText
+                color: theme.accentText
+                font.pixelSize: 10
+                font.family: theme.fontFamily
+            }
+        }
+
+        Rectangle {
+            visible: root.actionIcon !== "" || root.actionText !== ""
+            enabled: root.actionEnabled
+            anchors.verticalCenter: parent.verticalCenter
+            height: 20
+            width: actionRow.implicitWidth + 10
+            radius: 7
+            color: actionMa.pressed ? theme.dangerSoft : theme.surfaceRaised
+            border.width: 1
+            border.color: Qt.darker(color, 1.22)
+            scale: actionMa.pressed ? 0.93 : 1.0
+            Behavior on scale { NumberAnimation { duration: 70 } }
+
+            Row {
+                id: actionRow
+                anchors.centerIn: parent
+                spacing: 3
+                AppIcon {
+                    visible: root.actionIcon !== ""
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 14
+                    height: 14
+                    kind: root.actionIcon
+                    ink: theme.danger
+                }
+                Text {
+                    objectName: "topBarAction"
+                    visible: root.actionText !== ""
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.actionText
+                    color: theme.textSecondary
+                    font.pixelSize: 10
+                    font.family: theme.fontFamily
+                }
+            }
+
+            MouseArea {
+                id: actionMa
+                anchors.fill: parent
+                anchors.margins: -2
+                onClicked: root.actionClicked()
+            }
+        }
     }
 }

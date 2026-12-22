@@ -1,146 +1,215 @@
 #include "WordController.h"
 
-#include <QDate>
 #include <QDateTime>
 #include <QDir>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRandomGenerator>
-#include <QSet>
-#include <QStringList>
 #include <QTime>
-#include <QtGlobal>
+#include <QUuid>
+#include <algorithm>
 
 namespace word {
-
-// 会话模式常量
+namespace {
 enum Mode {
     ModeIdle = 0, ModeStudy = 1, ModeReview = 2, ModeConsolidate = 3,
-    ModeSummary = 4, ModeRandomReview = 5, ModeErrorReview = 6
+    ModeSummary = 4, ModeRandomReview = 5
 };
-
-// 把 ECDICT 字面 "\n" 转为真换行
-static QString norm(const QString& s) {
-    QString o = s;
-    o.replace(QStringLiteral("\\n"), QStringLiteral("\n"));
-    return o;
+bool reviewLike(int mode) {
+    return mode == ModeReview || mode == ModeConsolidate ||
+        mode == ModeRandomReview;
 }
-
-// Fisher-Yates 洗牌
-static void shuffle(QVector<int>& v) {
-    auto* rng = QRandomGenerator::global();
-    for (int i = v.size() - 1; i > 0; --i) {
-        const int j = rng->bounded(i + 1);
-        const int tmp = v[i];
-        v[i] = v[j];
-        v[j] = tmp;
-    }
+QString norm(QString text) { return text.replace(QStringLiteral("\\n"), QStringLiteral("\n")); }
+QString newId() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+ReviewDirectionMode directionMode(int mode) {
+    return mode == 1 ? ReviewDirectionMode::CnToEn :
+        (mode == 2 ? ReviewDirectionMode::EnToCn : ReviewDirectionMode::Mixed);
 }
-
-static QStringList uniqueOptions(const QStringList& raw, const QString& correct, int limit) {
-    QStringList out;
-    QSet<QString> seen;
-    seen.insert(correct.trimmed());
-    for (const QString& item : raw) {
-        const QString key = item.trimmed();
-        if (key.isEmpty() || seen.contains(key)) continue;
-        seen.insert(key);
-        out.append(item);
-        if (out.size() >= limit) break;
+void shuffle(QVector<int>& values) {
+    for (int i = values.size() - 1; i > 0; --i)
+        values.swapItemsAt(i, QRandomGenerator::global()->bounded(i + 1));
+}
+qint64 dayStart(const QDate& date) {
+    return QDateTime(date, QTime(0, 0)).toSecsSinceEpoch();
+}
+bool questionSafe(const QVariantMap& question, int id, const QSet<QString>& exclusions) {
+    if (id <= 0 || question.value(QStringLiteral("wordId")).toInt() != id) return false;
+    const QStringList options = question.value(QStringLiteral("options")).toStringList();
+    QStringList keys = question.value(QStringLiteral("optionWordKeys")).toStringList();
+    if (keys.size() != options.size()) {
+        // Legacy Chinese options have no source identity. Rebuild only if needed.
+        if (question.value(QStringLiteral("askEnToCn")).toBool()) return exclusions.isEmpty();
+        keys.clear();
+        for (const QString& option : options) keys.append(DictDatabase::wordKey(option));
     }
-    return out;
+    for (const QString& key : keys) if (exclusions.contains(key)) return false;
+    return true;
+}
 }
 
 WordController* WordController::instance() {
-    static WordController s;
-    return &s;
+    static WordController controller;
+    return &controller;
 }
 
-WordController::WordController(QObject* parent) : QObject(parent) {}
-
-qint64 WordController::nowSecs() {
-    return QDateTime::currentSecsSinceEpoch();
+WordController::WordController(QObject* parent) : QObject(parent) {
+    m_activityTimer.setInterval(5000);
+    connect(&m_activityTimer, &QTimer::timeout, this, [this] {
+        if (!m_pageActive) return;
+        if (isActiveSession()) {
+            if (m_clockDay != today()) flushTime();
+            else checkReminder(true);
+        }
+        emit statsChanged();
+    });
 }
 
-QString WordController::today() {
-    return QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
+qint64 WordController::nowSecs() { return QDateTime::currentSecsSinceEpoch(); }
+QString WordController::today() { return QDate::currentDate().toString(Qt::ISODate); }
+bool WordController::isActiveSession() const {
+    return m_sessionMode == ModeStudy || reviewLike(m_sessionMode);
 }
 
-static qint64 dayStartSecs(const QDate& day) {
-    return QDateTime(day, QTime(0, 0)).toSecsSinceEpoch();
+void WordController::setMessage(const QString& message, bool notify) {
+    m_lastMessage = message;
+    emit messageChanged();
+    if (notify && !message.isEmpty()) emit userMessage(message);
 }
 
-static int normalizeReviewMode(int mode) {
-    return (mode >= 0 && mode <= 2) ? mode : 0;
+void WordController::setSessionMode(int mode, bool notify) {
+    if (m_sessionMode == mode) return;
+    flushTime();
+    m_sessionMode = mode;
+    updateClock();
+    if (notify) emit sessionModeChanged();
 }
 
-// 复习类会话（复习/轮次巩固/随机复习/错词复习）共用答题与断点持久化逻辑。
-static bool isReviewLikeMode(int mode) {
-    return mode == ModeReview || mode == ModeConsolidate ||
-           mode == ModeRandomReview || mode == ModeErrorReview;
-}
-
-static ReviewDirectionMode reviewDirectionMode(int mode) {
-    switch (normalizeReviewMode(mode)) {
-    case 1:
-        return ReviewDirectionMode::CnToEn;
-    case 2:
-        return ReviewDirectionMode::EnToCn;
-    default:
-        return ReviewDirectionMode::Mixed;
+void WordController::updateClock() {
+    const bool running = m_pageActive && isActiveSession();
+    if (running && !m_activityClock.isValid()) {
+        m_activityClock.start();
+        m_clockDay = today();
+    } else if (!running) {
+        m_activityClock.invalidate();
     }
+    if (m_pageActive) m_activityTimer.start();
+    else m_activityTimer.stop();
 }
 
-// ----------------------------- 初始化 -----------------------------
+void WordController::setPageActive(bool active) {
+    if (active == m_pageActive) return;
+    flushTime();
+    m_pageActive = active;
+    updateClock();
+    emit statsChanged();
+}
+
+void WordController::flushTime() {
+    if (m_activityClock.isValid()) {
+        const qint64 milliseconds = m_activityClock.elapsed();
+        m_activityClock.invalidate();
+        m_itemDurationMs += milliseconds;
+        const qint64 end = QDateTime::currentMSecsSinceEpoch();
+        qint64 start = end - milliseconds;
+        while (start < end) {
+            const QDate date = QDateTime::fromMSecsSinceEpoch(start).date();
+            const qint64 midnight = dayStart(date.addDays(1)) * 1000;
+            const qint64 until = qMin(end, midnight);
+            if (until <= start) break;
+            m_pendingSeconds[date.toString(Qt::ISODate)] += double(until - start) / 1000.0;
+            start = until;
+        }
+    }
+    if (m_user.isOpen()) {
+        for (auto it = m_pendingSeconds.begin(); it != m_pendingSeconds.end();) {
+            if (m_user.addStudySeconds(it.key(), it.value())) it = m_pendingSeconds.erase(it);
+            else ++it;
+        }
+    }
+    if (m_pageActive && isActiveSession()) checkReminder(true);
+    updateClock();
+}
+
+void WordController::checkReminder(bool notify) {
+    if (m_reminderMinutes == 0) return;
+    const int period = int(todayStudySeconds() / (m_reminderMinutes * 60));
+    const bool crossed = period > m_reminderPeriod;
+    m_reminderPeriod = period;
+    if (notify && crossed)
+        emit userMessage(QStringLiteral("已学习 %1 分钟，休息一下吧").arg(period * m_reminderMinutes));
+}
+
+void WordController::resetItemTimer() {
+    flushTime();
+    m_itemDurationMs = 0;
+}
 
 void WordController::setBaseDir(const QString& dir) {
-    m_baseDir  = dir;
+    setPageActive(false);
+    m_activityTimer.stop();
+    m_sessionMode = ModeIdle;
+    m_currentCard.clear();
+    m_currentQuestion.clear();
+    m_currentSummary.clear();
+    m_pendingSeconds.clear();
+    m_baseDir = dir;
     m_dictsDir = dir + QStringLiteral("/dicts");
-
     QDir().mkpath(dir + QStringLiteral("/userdata"));
-    m_user.open(dir + QStringLiteral("/userdata/user.db"));
-
-    m_dict.scan(m_dictsDir);
-
-    m_batchSize = m_user.getSettingInt(QStringLiteral("batch_size"), 10);
-    m_reviewMode = normalizeReviewMode(m_user.getSettingInt(QStringLiteral("review_mode"), 0));
-    m_highDifficulty = m_user.getSettingInt(QStringLiteral("high_difficulty"), 0) != 0;
-
-    QString cur = m_user.getSetting(QStringLiteral("current_dict"));
-    if (cur.isEmpty() && !m_dict.dicts().isEmpty())
-        cur = m_dict.dicts().first().dictId;
-
-    bool opened = false;
-    if (!cur.isEmpty())
-        opened = m_dict.open(cur);
-    if (!opened && !m_dict.dicts().isEmpty()) {
-        cur = m_dict.dicts().first().dictId;
-        opened = m_dict.open(cur);
-        if (opened)
-            m_user.setSetting(QStringLiteral("current_dict"), cur);
+    if (!m_user.open(dir + QStringLiteral("/userdata/user.db"))) {
+        setMessage(QStringLiteral("无法打开学习进度"));
+        emit sessionModeChanged();
+        return;
     }
-
-    const SessionSnapshot snap = m_user.loadSession();
-    m_hasUnfinished = snap.hasUnfinished();
-
+    m_dict.scan(m_dictsDir);
+    m_dailyNewLimit = qBound(5, m_user.getSettingInt(QStringLiteral("daily_new_limit"), 20), 100);
+    m_wordOrderMode = qBound(0, m_user.getSettingInt(QStringLiteral("word_order_mode"), 0), 1);
+    m_reviewMode = qBound(0, m_user.getSettingInt(QStringLiteral("review_mode"), 0), 2);
+    m_reminderMinutes = qBound(0, m_user.getSettingInt(QStringLiteral("reminder_minutes"), 0), 60);
+    checkReminder(false);
+    QString current = m_user.getSetting(QStringLiteral("current_dict"));
+    if (!openDict(current) && !m_dict.dicts().isEmpty()) openDict(m_dict.dicts().first().dictId);
+    m_hasUnfinished = m_user.loadSession().hasUnfinished();
+    emit sessionModeChanged();
     emit dictChanged();
     emit statsChanged();
-    emit batchSizeChanged();
+    emit dailyNewLimitChanged();
+    emit wordOrderModeChanged();
     emit reviewModeChanged();
-    emit highDifficultyChanged();
+    emit reminderMinutesChanged();
     emit unfinishedChanged();
 }
 
-// ----------------------------- 属性 -----------------------------
+bool WordController::openDict(const QString& dictId) {
+    DictDatabase next;
+    next.scan(m_dictsDir);
+    if (dictId.isEmpty() || !next.open(dictId)) return false;
+    next.setExcludedWords(m_user.excludedWords());
+    if (!m_user.syncExclusions(dictId, next.excludedIds(), nowSecs())) {
+        setMessage(QStringLiteral("无法保存学习进度"), true);
+        return false;
+    }
+    const QVector<int> learned = m_user.learnedIds(dictId);
+    next.setLearnedWords(QSet<int>(learned.constBegin(), learned.constEnd()));
+    m_dict.swap(next);
+    m_user.setSetting(QStringLiteral("current_dict"), dictId);
+    return true;
+}
 
 int WordController::learnedCount() const {
     return const_cast<UserDatabase&>(m_user).learnedCount(m_dict.currentDictId());
 }
 int WordController::todayLearned() const {
-    const QDate day = QDate::currentDate();
-    return const_cast<UserDatabase&>(m_user).learnedBetween(dayStartSecs(day),
-                                                            dayStartSecs(day.addDays(1)));
+    const QDate date = QDate::currentDate();
+    return const_cast<UserDatabase&>(m_user).learnedBetween(dayStart(date), dayStart(date.addDays(1)));
 }
 int WordController::todayReviewed() const {
     return const_cast<UserDatabase&>(m_user).todayReviewed(today());
+}
+bool WordController::hasUnfinishedStudy() const {
+    return const_cast<UserDatabase&>(m_user).loadSession(ModeStudy).hasUnfinished();
+}
+bool WordController::hasUnfinishedPractice() const {
+    return const_cast<UserDatabase&>(m_user).loadSession(ModeRandomReview).hasUnfinished();
 }
 int WordController::streakDays() const {
     return const_cast<UserDatabase&>(m_user).streakDays(today());
@@ -148,349 +217,737 @@ int WordController::streakDays() const {
 int WordController::dueCount() const {
     return const_cast<UserDatabase&>(m_user).dueCount(m_dict.currentDictId(), nowSecs());
 }
-int WordController::errorWordCount() const {
-    return const_cast<UserDatabase&>(m_user).errorFlagCount(m_dict.currentDictId());
+QString WordController::nextLearningText() const {
+    const qint64 now = nowSecs();
+    const qint64 due = const_cast<UserDatabase&>(m_user).nextLearningAt(m_dict.currentDictId(), now);
+    if (!due) return {};
+    return due - now < 60 ? QStringLiteral("不到1分钟后复习") :
+        QStringLiteral("%1分钟后复习").arg((due - now + 59) / 60);
 }
-
-void WordController::setSessionMode(int mode) {
-    if (m_sessionMode == mode) return;
-    m_sessionMode = mode;
-    emit sessionModeChanged();
+int WordController::extraNewQuota() const {
+    const QJsonObject extra = QJsonDocument::fromJson(
+        const_cast<UserDatabase&>(m_user).getSetting(QStringLiteral("extra_new_quota")).toUtf8()).object();
+    return extra.value(QStringLiteral("day")).toString() == today()
+        ? qMax(0, extra.value(QStringLiteral("count")).toInt()) : 0;
 }
-
-// ----------------------------- 词库 -----------------------------
+int WordController::newRemainingCount() const {
+    const int unlearned = qMax(0, m_dict.totalWords() - learnedCount());
+    const qint64 remainingQuota = qMax(qint64(0), qint64(m_dailyNewLimit) + extraNewQuota() - todayLearned());
+    return int(qMin(qint64(unlearned), remainingQuota));
+}
+int WordController::learningCount() const {
+    auto& user = const_cast<UserDatabase&>(m_user);
+    int count = 0;
+    for (const WordState& st : user.reviewCandidates(m_dict.currentDictId(), true, nowSecs())) {
+        if (m_dict.isExcluded(st.wordId)) continue;
+        if (st.phase == 1 || st.phase == 3) ++count;
+    }
+    return count;
+}
+int WordController::dueReviewCount() const {
+    auto& user = const_cast<UserDatabase&>(m_user);
+    const qint64 now = nowSecs();
+    int count = 0;
+    for (const WordState& st : user.reviewCandidates(m_dict.currentDictId(), true, now)) {
+        if (m_dict.isExcluded(st.wordId)) continue;
+        if (st.phase != 1 && st.phase != 3) ++count;
+    }
+    return count;
+}
+int WordController::forgetfulWordCount() const {
+    return const_cast<UserDatabase&>(m_user).forgetfulWordCount(m_dict.currentDictId());
+}
+double WordController::todayStudySeconds() const {
+    double seconds = const_cast<UserDatabase&>(m_user).studySeconds(today()) + m_pendingSeconds.value(today());
+    if (m_activityClock.isValid()) {
+        const double sinceMidnight = qMax(0.0, double(QDateTime::currentMSecsSinceEpoch() -
+            dayStart(QDate::currentDate()) * 1000) / 1000.0);
+        seconds += qMin(double(m_activityClock.elapsed()) / 1000.0, sinceMidnight);
+    }
+    return seconds;
+}
 
 QVariantList WordController::dictList() {
-    QVariantList list;
-    const QString curId = m_dict.currentDictId();
+    QVariantList out;
     for (const DictInfo& info : m_dict.dicts()) {
         const int learned = m_user.learnedCount(info.dictId);
-        QVariantMap m;
-        m[QStringLiteral("dictId")]       = info.dictId;
-        m[QStringLiteral("name")]         = info.name;
-        m[QStringLiteral("description")]  = info.description;
-        m[QStringLiteral("wordCount")]    = info.wordCount;
-        m[QStringLiteral("learnedCount")] = learned;
-        m[QStringLiteral("progress")]     =
-            info.wordCount > 0 ? double(learned) / info.wordCount : 0.0;
-        m[QStringLiteral("current")]      = (info.dictId == curId);
-        list.append(m);
+        out.append(QVariantMap{
+            {QStringLiteral("dictId"), info.dictId}, {QStringLiteral("name"), info.name},
+            {QStringLiteral("description"), info.description}, {QStringLiteral("wordCount"), info.wordCount},
+            {QStringLiteral("learnedCount"), learned},
+            {QStringLiteral("progress"), info.wordCount > 0 ? double(learned) / info.wordCount : 0.0},
+            {QStringLiteral("current"), info.dictId == m_dict.currentDictId()}});
     }
-    return list;
+    return out;
 }
 
-QVariantList WordController::errorWordList() {
-    QVariantList list;
-    if (!m_dict.isOpen()) return list;
-
-    const QString dictId = m_dict.currentDictId();
-    const QVector<int> ids = m_user.errorFlagIds(dictId);
-    for (int id : ids) {
-        const WordEntry e = m_dict.wordById(id);
-        const WordState st = m_user.wordState(dictId, id);
-        QVariantMap m;
-        m[QStringLiteral("id")]           = id;
-        m[QStringLiteral("word")]         = e.word;
-        m[QStringLiteral("phonetic")]     = e.phonetic;
-        m[QStringLiteral("translation")]  = norm(e.translation);
-        m[QStringLiteral("totalAttempts")] = st.totalAttempts;
-        m[QStringLiteral("totalCorrect")]  = st.totalCorrect;
-        list.append(m);
+QVariantList WordController::forgetfulWordList() {
+    QVariantList out;
+    for (const ForgetfulWordStats& stats : m_user.forgetfulWords(m_dict.currentDictId())) {
+        const int id = stats.wordId;
+        if (m_dict.isExcluded(id)) continue;
+        const WordEntry entry = m_dict.wordById(id);
+        if (!entry.isValid()) continue;
+        out.append(QVariantMap{{QStringLiteral("id"), id}, {QStringLiteral("word"), entry.word},
+            {QStringLiteral("phonetic"), entry.phonetic},
+            {QStringLiteral("translation"), norm(entry.translation)},
+            {QStringLiteral("reviewCount"), stats.reviewCount},
+            {QStringLiteral("lapseCount"), stats.lapseCount}});
     }
-    return list;
+    return out;
 }
 
 bool WordController::selectDict(const QString& dictId) {
-    if (m_sessionMode != ModeIdle) persistSession();  // 切库前保存当前会话状态
-
-    if (!m_dict.open(dictId)) return false;
-    m_user.setSetting(QStringLiteral("current_dict"), dictId);
-    setSessionMode(ModeIdle);
-
+    if (isActiveSession() && !persistSession()) return false;
+    if (!openDict(dictId)) return false;
+    m_hasUnfinished = m_user.loadSession().hasUnfinished();
+    m_currentCard.clear();
+    m_currentQuestion.clear();
+    emit unfinishedChanged();
     emit dictChanged();
     emit statsChanged();
+    setSessionMode(ModeIdle);
+    emit currentCardChanged();
+    emit currentQuestionChanged();
     return true;
 }
 
-void WordController::setBatchSize(int n) {
-    if (n < 5) n = 5;
-    if (n > 30) n = 30;
-    if (m_batchSize == n) return;
-    m_batchSize = n;
-    m_user.setSettingInt(QStringLiteral("batch_size"), n);
-    emit batchSizeChanged();
+void WordController::setDailyNewLimit(int n) {
+    n = qBound(5, n, 100);
+    if (n == m_dailyNewLimit) return;
+    m_dailyNewLimit = n;
+    m_user.setSettingInt(QStringLiteral("daily_new_limit"), n);
+    emit dailyNewLimitChanged();
+    emit statsChanged();
 }
 
+void WordController::setWordOrderMode(int mode) {
+    mode = qBound(0, mode, 1);
+    if (mode == m_wordOrderMode) return;
+    m_wordOrderMode = mode;
+    m_user.setSettingInt(QStringLiteral("word_order_mode"), mode);
+    emit wordOrderModeChanged();
+}
 void WordController::setReviewMode(int mode) {
-    mode = normalizeReviewMode(mode);
-    if (m_reviewMode == mode) return;
+    mode = qBound(0, mode, 2);
+    if (mode == m_reviewMode) return;
     m_reviewMode = mode;
     m_user.setSettingInt(QStringLiteral("review_mode"), mode);
     emit reviewModeChanged();
 }
-
-void WordController::setHighDifficulty(bool enabled) {
-    if (m_highDifficulty == enabled) return;
-    m_highDifficulty = enabled;
-    m_user.setSettingInt(QStringLiteral("high_difficulty"), enabled ? 1 : 0);
-    emit highDifficultyChanged();
+void WordController::setReminderMinutes(int minutes) {
+    minutes = qBound(0, minutes, 60);
+    if (minutes == m_reminderMinutes) return;
+    m_reminderMinutes = minutes;
+    m_user.setSettingInt(QStringLiteral("reminder_minutes"), minutes);
+    checkReminder(false);
+    emit reminderMinutesChanged();
 }
 
-// ----------------------------- 学习 -----------------------------
-
-bool WordController::startStudy() {
-    if (!m_dict.isOpen()) return false;
-
-    // 已学集合（status>=1）
-    const QVector<int> learnedVec = m_user.learnedIds(m_dict.currentDictId());
-    QSet<int> learnedSet;
-    for (int id : learnedVec) learnedSet.insert(id);
-
-    // 从所有未学词中随机抽取本轮新词，避免每次都偏向词频排序靠前的词。
-    const QVector<int> all = m_dict.allWordIdsByFreq();
-    QVector<int> picks;
-    for (int id : all) {
-        if (!learnedSet.contains(id)) picks.append(id);
+bool WordController::canStart() {
+    setMessage(QString());
+    if (!m_user.isOpen() || !m_dict.isOpen()) {
+        setMessage(QStringLiteral("请先选择词库"));
+        return false;
     }
-
-    shuffle(picks);
-    if (picks.size() > m_batchSize) picks.resize(m_batchSize);
-    if (picks.isEmpty()) return false;  // 没有新词可学
-
-    m_study.start(picks);
-    setSessionMode(ModeStudy);
-    refreshStudyCard();
-    persistSession();
     return true;
 }
 
-void WordController::refreshStudyCard() {
-    const int id = m_study.currentWordId();
-    if (id < 0) { m_currentCard = QVariantMap(); emit currentCardChanged(); return; }
+QVector<int> WordController::pickReviews(bool onlyDue) {
+    struct Pick { WordState state; double risk; };
+    QVector<Pick> urgent, normal;
+    const qint64 now = nowSecs();
+    for (const WordState& state : m_user.reviewCandidates(m_dict.currentDictId(), onlyDue, now)) {
+        if (m_dict.isExcluded(state.wordId)) continue;
+        if (!onlyDue && state.lastSeenAt > 0 && now - state.lastSeenAt < 60) continue;
+        if (!onlyDue && state.phase != 2) continue;
+        const MemoryState memory = ReviewSession::memoryState(state);
+        const qint64 seen = state.lastSeenAt > 0 ? state.lastSeenAt : state.lastReviewAt;
+        const double days = seen > 0 ? double(qMax(qint64(0), now - seen) / 86400) : 0.0;
+        const double probability = Fsrs().retrievability(memory.stability, days);
+        Pick pick{state, probability};
+        if (state.phase == 3) urgent.append(pick);
+        else normal.append(pick);
+    }
+    const auto order = [](const Pick& a, const Pick& b) {
+        if (a.risk != b.risk) return a.risk < b.risk;
+        if (a.state.dueAt != b.state.dueAt) return a.state.dueAt < b.state.dueAt;
+        return a.state.wordId < b.state.wordId;
+    };
+    std::sort(urgent.begin(), urgent.end(), order);
+    std::sort(normal.begin(), normal.end(), order);
+    QVector<int> out;
+    out.reserve(urgent.size() + normal.size());
+    for (const Pick& pick : urgent) out.append(pick.state.wordId);
+    for (const Pick& pick : normal) out.append(pick.state.wordId);
+    return out;
+}
 
-    const WordEntry e = m_dict.wordById(id);
-    m_currentCard = e.toVariantMap();
-    m_currentCard[QStringLiteral("isReview")] = m_study.currentIsReview();
-    m_currentCard[QStringLiteral("index")]    = m_study.learnedIndex();
-    m_currentCard[QStringLiteral("total")]    = m_study.totalNew();
-    m_currentCard[QStringLiteral("isLast")]   = m_study.isLastCard();
-    m_currentCard[QStringLiteral("needsReview")] = m_study.currentNeedsReview();
-    m_currentCard[QStringLiteral("reinforceLevel")] = m_study.currentReinforceLevel();
-    emit currentCardChanged();
+bool WordController::startStudy() {
+    if (!canStart()) return false;
+    QVector<int> queue = pickReviews(true);
+    const int newQuota = newRemainingCount();
+    if (newQuota > 0) {
+        const QVector<int> learned = m_user.learnedIds(m_dict.currentDictId());
+        const QSet<int> learnedSet(learned.constBegin(), learned.constEnd());
+        QVector<int> candidates;
+        for (int id : m_dict.allWordIdsByFreq())
+            if (!learnedSet.contains(id)) candidates.append(id);
+        if (m_wordOrderMode == 0) {
+            shuffle(candidates);
+        }
+        if (candidates.size() > newQuota) candidates.resize(newQuota);
+        queue += candidates;
+    }
+
+    if (queue.isEmpty()) {
+        const QString next = nextLearningText();
+        setMessage(next.isEmpty() ? QStringLiteral("今日学习与复习已全部完成") : next);
+        return false;
+    }
+    return beginReview(queue, ModeReview);
+}
+
+bool WordController::startExtraStudy(int count) {
+    if (!canStart()) return false;
+    if (isActiveSession() || hasUnfinishedStudy() || (count != 5 && count != 10) || newRemainingCount() > 0)
+        return false;
+    const int unlearned = qMax(0, m_dict.totalWords() - learnedCount());
+    if (unlearned == 0) return false;
+
+    const QString key = QStringLiteral("extra_new_quota");
+    const QString previous = m_user.getSetting(key);
+    const int extra = qMax(extraNewQuota(), todayLearned() - m_dailyNewLimit) + qMin(count, unlearned);
+    const QJsonObject quota{{QStringLiteral("day"), today()}, {QStringLiteral("count"), extra}};
+    if (!m_user.setSetting(key, QString::fromUtf8(QJsonDocument(quota).toJson(QJsonDocument::Compact)))) {
+        setMessage(QStringLiteral("无法保存追加新词额度"), true);
+        return false;
+    }
+    if (!startStudy()) {
+        if (!m_user.setSetting(key, previous))
+            setMessage(QStringLiteral("无法恢复追加新词额度"), true);
+        emit statsChanged();
+        return false;
+    }
+    emit statsChanged();
+    return true;
+}
+
+bool WordController::startPractice() {
+    if (!canStart()) return false;
+    QVector<int> learned = m_user.learnedIds(m_dict.currentDictId());
+    QVector<int> pool;
+    for (int id : learned) {
+        if (!m_dict.isExcluded(id)) pool.append(id);
+    }
+    if (pool.isEmpty()) {
+        setMessage(QStringLiteral("还没有已学单词，先去学习吧"));
+        return false;
+    }
+    shuffle(pool);
+    return beginReview(pool, ModeRandomReview);
+}
+
+void WordController::refreshStudyCard() {
+    while (m_study.prepareCurrent(nowSecs())) {
+        const int id = m_study.currentWordId();
+        const WordEntry entry = m_dict.wordById(id);
+        if (!entry.isValid() || m_dict.isExcluded(id)) { m_study.removeWord(id); continue; }
+        resetItemTimer();
+        m_currentCard = entry.toVariantMap();
+        m_currentCard[QStringLiteral("eventId")] = newId();
+        m_currentCard[QStringLiteral("isReview")] = m_study.currentIsReview();
+        m_currentCard[QStringLiteral("index")] = m_study.learnedIndex();
+        m_currentCard[QStringLiteral("total")] = m_study.totalNew();
+        m_currentCard[QStringLiteral("isLast")] = m_study.isLastCard();
+        m_currentCard[QStringLiteral("needsReview")] = m_study.currentNeedsReview();
+        m_currentCard[QStringLiteral("reinforceLevel")] = m_study.currentReinforceLevel();
+        emit currentCardChanged();
+        return;
+    }
+    finishStudyEnterConsolidate();
 }
 
 void WordController::rateStudy(int rating) {
     if (m_sessionMode != ModeStudy) return;
-
     const int id = m_study.currentWordId();
+    if (id <= 0 || m_dict.isExcluded(id)) return;
+    flushTime();
     const bool counted = m_study.currentCounted();
-    const StudyRating studyRating = (rating <= 0) ? StudyRating::Known
-                                                   : StudyRating::Unknown;
-
-    if (id > 0 && counted) {
-        WordState st = m_user.wordState(m_dict.currentDictId(), id);
-        if (st.status == 0) {                 // 首次学习此新词
-            const qint64 now = nowSecs();
-            st.status = 2;
-            st.firstLearnedAt = now;
-            st.dueAt = now;
-            m_user.saveWordState(m_dict.currentDictId(), st);
-            m_user.addTodayLearned(today(), 1);
-        }
+    WordState state = m_user.wordState(m_dict.currentDictId(), id);
+    const bool newlyLearned = state.status == 0;
+    const bool correct = rating <= 0;
+    const qint64 now = nowSecs();
+    if (newlyLearned) state.firstLearnedAt = now;
+    // Initial learning is not evidence of cross-day retention.
+    state.lastSeenAt = state.schedulerVersion == Fsrs::Version ? now : state.lastSeenAt;
+    ReviewSession::applyResult(state, correct, now, false, false);
+    state.phase = 1;
+    state.dueAt = now + 600;
+    ReviewRecord record;
+    record.id = m_currentCard.value(QStringLiteral("eventId")).toString();
+    record.kind = counted ? QStringLiteral("study") : QStringLiteral("reinforce");
+    record.correct = correct;
+    record.counted = counted;
+    record.assisted = !counted;
+    record.durationMs = m_itemDurationMs;
+    record.reviewedAt = now;
+    const StudySession before = m_study;
+    m_study.submitRating(correct ? StudyRating::Known : StudyRating::Unknown, now);
+    if (!m_user.saveProgress(m_dict.currentDictId(), state, record, snapshot(), newlyLearned, false)) {
+        m_study = before;
+        setMessage(QStringLiteral("无法保存学习进度"), true);
+        return;
     }
-
-    m_study.submitRating(studyRating);
-
-    if (m_study.isFinished()) {
-        finishStudyEnterConsolidate();
-    } else {
-        refreshStudyCard();
-        persistSession();
-        emit statsChanged();
-    }
+    emit statsChanged();
+    if (m_study.isFinished()) finishStudyEnterConsolidate();
+    else { refreshStudyCard(); persistSession(); }
 }
 
 void WordController::finishStudyEnterConsolidate() {
-    QVector<int> round = m_study.roundNewWords();
-    if (round.isEmpty()) { discardBrokenSession(); return; }
-
-    m_review.start(round, reviewDirectionMode(m_reviewMode));
-    setSessionMode(ModeConsolidate);
-    refreshReviewQuestion();
-    persistSession();
-    emit statsChanged();
+    QVector<int> ready;
+    const qint64 now = nowSecs();
+    for (int id : m_study.roundNewWords()) {
+        if (m_dict.isExcluded(id)) continue;
+        const WordState state = m_user.wordState(m_dict.currentDictId(), id);
+        if (state.lastSeenAt > 0 && now - state.lastSeenAt >= 60) ready.append(id);
+    }
+    std::sort(ready.begin(), ready.end(), [&](int a, int b) {
+        return m_user.wordState(m_dict.currentDictId(), a).lastSeenAt <
+            m_user.wordState(m_dict.currentDictId(), b).lastSeenAt;
+    });
+    m_studyTotalForSummary = m_study.totalNew();
+    if (ready.isEmpty()) {
+        m_review.start({});
+        setSessionMode(ModeConsolidate);
+        finishReview();
+    } else {
+        beginReview(ready, ModeConsolidate);
+    }
 }
 
-// ----------------------------- 复习 -----------------------------
+bool WordController::beginReview(const QVector<int>& words, int mode) {
+    const int previousMode = m_sessionMode;
+    const QVariantMap previousCard = m_currentCard;
+    const QVariantMap previousQuestion = m_currentQuestion;
+    const ReviewSession previousReview = m_review;
+    const int previousStudyTotal = m_studyTotalForSummary;
+    m_review.start(words, directionMode(m_reviewMode));
+    if (mode != ModeConsolidate) m_studyTotalForSummary = 0;
+    m_currentCard.clear();
+    m_currentQuestion.clear();
+    setSessionMode(mode, false);
+    refreshReviewQuestion();
+    if (!persistSession()) {
+        m_currentCard = previousCard;
+        m_currentQuestion = previousQuestion;
+        m_review = previousReview;
+        m_studyTotalForSummary = previousStudyTotal;
+        setSessionMode(previousMode, false);
+        emit currentQuestionChanged();
+        return false;
+    }
+    m_hasUnfinished = m_user.loadSession().hasUnfinished();
+    if (m_sessionMode != previousMode) emit sessionModeChanged();
+    emit currentCardChanged();
+    emit unfinishedChanged();
+    return true;
+}
 
 bool WordController::startReview() {
-    if (!m_dict.isOpen()) return false;
-    const QString dictId = m_dict.currentDictId();
-    const qint64 now = nowSecs();
-
-    // 优先承接上次学习后尚未完成首次复习的新词。
-    QVector<int> pool = m_user.pendingFirstReviewIds(dictId);
-    // 其次取已到期的复习词。
-    if (pool.isEmpty())
-        pool = m_user.reviewPoolIds(dictId, /*onlyDue*/ true, now);
-    // 没有待复习词时，允许从已学词里随机抽一批做自由复习；自由复习不写入长期复习统计。
-    bool randomReview = false;
-    if (pool.isEmpty()) {
-        pool = m_user.learnedIds(dictId);
-        randomReview = true;
+    if (!canStart()) return false;
+    QVector<int> words = pickReviews(true);
+    int mode = ModeReview;
+    if (words.isEmpty()) {
+        words = pickReviews(false);
+        mode = ModeRandomReview;
     }
-    if (pool.isEmpty()) return false;
-
-    shuffle(pool);
-    if (pool.size() > m_batchSize) pool.resize(m_batchSize);
-
-    m_review.start(pool, reviewDirectionMode(m_reviewMode));
-    setSessionMode(randomReview ? ModeRandomReview : ModeReview);
-    refreshReviewQuestion();
-    persistSession();
-    return true;
-}
-
-bool WordController::startErrorReview() {
-    if (!m_dict.isOpen()) return false;
-
-    // 错词专项复习：只取高错误标记的词，不受到期时间限制；
-    // 计入长期复习调度，连对 3 次后 error_flag 自动清除、移出错词本。
-    QVector<int> pool = m_user.errorFlagIds(m_dict.currentDictId());
-    if (pool.isEmpty()) return false;
-
-    shuffle(pool);
-    if (pool.size() > m_batchSize) pool.resize(m_batchSize);
-
-    m_review.start(pool, reviewDirectionMode(m_reviewMode));
-    setSessionMode(ModeErrorReview);
-    refreshReviewQuestion();
-    persistSession();
-    return true;
+    if (words.isEmpty()) { setMessage(QStringLiteral("复习时间还未到，稍后再来")); return false; }
+    return beginReview(words, mode);
 }
 
 void WordController::refreshReviewQuestion() {
-    const int id = m_review.currentWordId();
-    if (id < 0) { finishReview(); return; }
-
-    const WordEntry e = m_dict.wordById(id);
-    const bool en2cn = m_review.askEnToCn();
-
-    QString prompt, promptPhonetic, correct;
-    QStringList options;
-    if (en2cn) {
-        // 看英文（带音标）选中文
-        prompt = e.word;
-        promptPhonetic = e.phonetic;
-        correct = norm(e.translation);
-        QStringList rawOptions = m_highDifficulty
-            ? m_dict.difficultTranslations(8, id, e.word, correct)
-            : m_dict.randomTranslations(8, id);
-        options = uniqueOptions(rawOptions, correct, 3);
-        if (options.size() < 3)
-            options = uniqueOptions(options + m_dict.randomTranslations(8, id), correct, 3);
-    } else {
-        // 看中文选英文
-        prompt = norm(e.translation);
-        correct = e.word;
-        QStringList rawOptions = m_highDifficulty
-            ? m_dict.difficultWords(8, id, correct)
-            : m_dict.randomWords(8, id);
-        options = uniqueOptions(rawOptions, correct, 3);
-        if (options.size() < 3)
-            options = uniqueOptions(options + m_dict.randomWords(8, id), correct, 3);
+    const bool isAnki = (m_sessionMode == ModeReview);
+    while (m_review.prepareCurrent(nowSecs())) {
+        const int id = m_review.currentWordId();
+        const WordEntry entry = m_dict.wordById(id);
+        if (!entry.isValid() || m_dict.isExcluded(id)) { m_review.removeWord(id); continue; }
+        resetItemTimer();
+        const WordState state = m_user.wordState(m_dict.currentDictId(), id);
+        if (m_review.mixedDirection() && m_review.currentIsCounted() && !m_review.answerSubmitted() &&
+            state.enToCnReviews != state.cnToEnReviews)
+            m_review.setDirection(id, state.enToCnReviews < state.cnToEnReviews);
+        const bool enToCn = m_review.askEnToCn();
+        bool recall = isAnki ||
+            (!m_review.currentIsCounted() && m_sessionMode != ModeRandomReview);
+        QStringList options, optionKeys;
+        const QString correct = enToCn ? norm(entry.translation) : entry.word;
+        if (!recall) {
+            options = m_dict.distractors(3, id, enToCn, &optionKeys);
+            if (options.size() < 3) recall = true;
+        }
+        m_lastCorrectIndex = -1;
+        if (!recall) {
+            m_lastCorrectIndex = QRandomGenerator::global()->bounded(4);
+            options.insert(m_lastCorrectIndex, correct);
+            optionKeys.insert(m_lastCorrectIndex, DictDatabase::wordKey(entry.word));
+        } else {
+            options.clear();
+            optionKeys.clear();
+        }
+        const bool submitted = m_review.answerSubmitted();
+        const bool assisted = !submitted && m_currentQuestion.value(QStringLiteral("wordId")).toInt() == id &&
+            (m_currentQuestion.value(QStringLiteral("answerRevealed")).toBool() ||
+             m_currentQuestion.value(QStringLiteral("assisted")).toBool());
+        const QVariantList previews = isAnki
+            ? ReviewSession::previewAnkiIntervals(state, nowSecs(), assisted)
+            : QVariantList{};
+        const bool resolved = submitted && (recall || m_review.firstAnswerCorrect());
+        m_currentQuestion = {
+            {QStringLiteral("eventId"), newId()}, {QStringLiteral("wordId"), id},
+            {QStringLiteral("askEnToCn"), enToCn},
+            {QStringLiteral("prompt"), enToCn ? entry.word : norm(entry.translation)},
+            {QStringLiteral("promptPhonetic"), enToCn ? entry.phonetic : QString()},
+            {QStringLiteral("answer"), correct},
+            {QStringLiteral("example"), entry.bilingualExample()},
+            {QStringLiteral("answerPhonetic"), enToCn ? QString() : entry.phonetic},
+            {QStringLiteral("options"), options}, {QStringLiteral("answerIndex"), m_lastCorrectIndex},
+            {QStringLiteral("optionWordKeys"), optionKeys},
+            {QStringLiteral("index"), m_review.displayIndex()}, {QStringLiteral("total"), m_review.totalCount()},
+            {QStringLiteral("remaining"), m_review.remainingCount()},
+            {QStringLiteral("isAnki"), isAnki},
+            {QStringLiteral("cardPhase"), state.phase},
+            {QStringLiteral("isNewCard"), state.status == 0 && state.phase == 0},
+            {QStringLiteral("intervalPreviews"), previews},
+            {QStringLiteral("isConsolidate"), m_sessionMode == ModeConsolidate},
+            {QStringLiteral("isRandomReview"), m_sessionMode == ModeRandomReview},
+            {QStringLiteral("isRecall"), recall}, {QStringLiteral("answerRevealed"), submitted && recall},
+            {QStringLiteral("assisted"), assisted},
+            {QStringLiteral("submitted"), submitted}, {QStringLiteral("resolved"), resolved},
+            {QStringLiteral("firstCorrect"), submitted && m_review.firstAnswerCorrect()},
+            {QStringLiteral("firstPick"), -1}, {QStringLiteral("wrongPicks"), QVariantList{}},
+            {QStringLiteral("correctPick"), resolved && !recall ? m_lastCorrectIndex : -1}
+        };
+        emit currentQuestionChanged();
+        return;
     }
-
-    // 正确项插入随机位置
-    int answerIndex = QRandomGenerator::global()->bounded(options.size() + 1);
-    options.insert(answerIndex, correct);
-    m_lastCorrectIndex = answerIndex;
-
-    QVariantMap q;
-    q[QStringLiteral("wordId")]         = id;
-    q[QStringLiteral("askEnToCn")]      = en2cn;
-    q[QStringLiteral("prompt")]         = prompt;
-    q[QStringLiteral("promptPhonetic")] = promptPhonetic;
-    q[QStringLiteral("options")]        = options;
-    q[QStringLiteral("answerIndex")]    = answerIndex;
-    q[QStringLiteral("index")]          = m_review.displayIndex();
-    q[QStringLiteral("total")]          = m_review.totalCount();
-    q[QStringLiteral("isConsolidate")]  = (m_sessionMode == ModeConsolidate);
-    q[QStringLiteral("isRandomReview")] = (m_sessionMode == ModeRandomReview);
-    q[QStringLiteral("isErrorReview")]  = (m_sessionMode == ModeErrorReview);
-    m_currentQuestion = q;
-    emit currentQuestionChanged();
+    finishReview();
 }
 
-bool WordController::answerReview(int optionIndex) {
-    if (!isReviewLikeMode(m_sessionMode)) return false;
-
+bool WordController::commitAnswer(bool correct, int optionIndex) {
+    if (m_review.answerSubmitted()) return m_review.firstAnswerCorrect();
     const int id = m_review.currentWordId();
-    const bool correct = (optionIndex == m_lastCorrectIndex);
-
-    // 正式复习与错词复习都写入长期调度；巩固/随机复习只影响本次会话。
-    if (id > 0 && (m_sessionMode == ModeReview || m_sessionMode == ModeErrorReview)) {
-        WordState st = m_user.wordState(m_dict.currentDictId(), id);
-        if (m_review.currentIsCounted()) {
-            ReviewSession::applyResult(st, correct, nowSecs());
-            m_user.saveWordState(m_dict.currentDictId(), st);
-            // 按「词×天」去重，重复复习不重复计数。
-            m_user.recordReviewedWord(today(), m_dict.currentDictId(), id);
+    if (id <= 0 || m_dict.isExcluded(id)) return false;
+    flushTime();
+    const ReviewSession before = m_review;
+    const QVariantMap questionBefore = m_currentQuestion;
+    const bool counted = m_review.currentIsCounted();
+    const bool recall = m_currentQuestion.value(QStringLiteral("isRecall")).toBool();
+    const bool assisted = m_sessionMode == ModeConsolidate || m_sessionMode == ModeRandomReview ||
+        !counted || m_currentQuestion.value(QStringLiteral("assisted")).toBool();
+    const bool independent = counted && !assisted && m_sessionMode == ModeReview;
+    const qint64 now = nowSecs();
+    WordState state = m_user.wordState(m_dict.currentDictId(), id);
+    if (m_sessionMode != ModeRandomReview) {
+        if (assisted && correct) {
+            // Record exposure without turning a supplied answer into long-term evidence.
+            state.lastSeenAt = now;
+            state.dueAt = qMax(state.dueAt, now + 600);
+        } else {
+            ReviewSession::applyResult(state, correct, now, independent, counted);
         }
     }
-
-    m_review.submitAnswer(correct);  // 前进队列 + 当前会话内纠错重排
-    persistSession();
-    if (m_sessionMode != ModeRandomReview) emit statsChanged();
+    if (independent) {
+        if (m_review.askEnToCn()) ++state.enToCnReviews;
+        else ++state.cnToEnReviews;
+    }
+    m_review.submitAnswer(correct);
+    m_currentQuestion[QStringLiteral("submitted")] = true;
+    m_currentQuestion[QStringLiteral("firstCorrect")] = correct;
+    m_currentQuestion[QStringLiteral("firstPick")] = optionIndex;
+    m_currentQuestion[QStringLiteral("resolved")] = recall || correct;
+    if (!recall && correct) m_currentQuestion[QStringLiteral("correctPick")] = optionIndex;
+    if (!recall && !correct) m_currentQuestion[QStringLiteral("wrongPicks")] = QVariantList{optionIndex};
+    ReviewRecord record;
+    record.id = m_currentQuestion.value(QStringLiteral("eventId")).toString();
+    record.kind = !counted ? QStringLiteral("retry") :
+        (m_sessionMode == ModeConsolidate ? QStringLiteral("consolidate") :
+        (m_sessionMode == ModeRandomReview ? QStringLiteral("practice") : QStringLiteral("recall")));
+    record.direction = m_review.askEnToCn() ? 1 : 0;
+    record.correct = correct;
+    record.counted = counted;
+    record.assisted = assisted;
+    record.reviewedAt = now;
+    record.durationMs = m_itemDurationMs;
+    if (optionIndex >= 0)
+        record.selectedWord = m_currentQuestion.value(QStringLiteral("options")).toStringList().value(optionIndex);
+    if (!m_user.saveProgress(m_dict.currentDictId(), state, record, snapshot(), false, independent)) {
+        m_review = before;
+        m_currentQuestion = questionBefore;
+        setMessage(QStringLiteral("无法保存学习进度"), true);
+        return false;
+    }
+    emit statsChanged();
+    emit currentQuestionChanged();
     return correct;
 }
 
+bool WordController::answerReview(int optionIndex) {
+    if (!reviewLike(m_sessionMode) || m_currentQuestion.value(QStringLiteral("isRecall")).toBool()) return false;
+    const QStringList options = m_currentQuestion.value(QStringLiteral("options")).toStringList();
+    if (optionIndex < 0 || optionIndex >= options.size()) return false;
+    if (m_currentQuestion.value(QStringLiteral("resolved")).toBool())
+        return optionIndex == m_lastCorrectIndex;
+    const bool correct = optionIndex == m_lastCorrectIndex;
+    if (!m_review.answerSubmitted()) return commitAnswer(correct, optionIndex);
+    const QVariantMap before = m_currentQuestion;
+    if (correct) {
+        m_currentQuestion[QStringLiteral("resolved")] = true;
+        m_currentQuestion[QStringLiteral("correctPick")] = optionIndex;
+    } else {
+        QVariantList wrong = m_currentQuestion.value(QStringLiteral("wrongPicks")).toList();
+        if (!wrong.contains(optionIndex)) wrong.append(optionIndex);
+        m_currentQuestion[QStringLiteral("wrongPicks")] = wrong;
+    }
+    if (!persistSession()) { m_currentQuestion = before; return false; }
+    emit currentQuestionChanged();
+    return correct;
+}
+
+void WordController::revealRecall() {
+    if (!reviewLike(m_sessionMode) || !m_currentQuestion.value(QStringLiteral("isRecall")).toBool() ||
+        m_review.answerSubmitted()) return;
+    const QVariantMap before = m_currentQuestion;
+    m_currentQuestion[QStringLiteral("answerRevealed")] = true;
+    if (!persistSession()) { m_currentQuestion = before; return; }
+    emit currentQuestionChanged();
+}
+
+bool WordController::rateRecall(int rating) {
+    if (!reviewLike(m_sessionMode) || !m_currentQuestion.value(QStringLiteral("isRecall")).toBool() ||
+        !m_currentQuestion.value(QStringLiteral("answerRevealed")).toBool() || m_review.answerSubmitted())
+        return false;
+    return commitAnswer(rating <= 0, -1);
+}
+
+bool WordController::rateAnki(int rating) {
+    if (m_sessionMode != ModeReview || m_review.answerSubmitted() || rating < 1 || rating > 4 ||
+        !m_currentQuestion.value(QStringLiteral("answerRevealed")).toBool())
+        return false;
+    const int id = m_review.currentWordId();
+    if (id <= 0 || m_dict.isExcluded(id)) return false;
+    flushTime();
+
+    const MemoryRating mr = static_cast<MemoryRating>(rating);
+    const bool correct = (mr != MemoryRating::Again);
+    const qint64 now = nowSecs();
+    WordState state = m_user.wordState(m_dict.currentDictId(), id);
+    const bool newlyLearned = (state.status == 0 && state.phase == 0);
+    const int phaseBefore = state.phase;
+    const ReviewSession before = m_review;
+    const QVariantMap questionBefore = m_currentQuestion;
+
+    const bool counted = m_review.currentIsCounted();
+    const bool assisted = m_currentQuestion.value(QStringLiteral("assisted")).toBool();
+    const bool independent = counted && !assisted;
+    const bool enToCn = m_review.askEnToCn();
+    ReviewSession::applyAnkiRating(state, mr, now, assisted, counted);
+    if (independent) {
+        if (enToCn) ++state.enToCnReviews;
+        else ++state.cnToEnReviews;
+    }
+
+    m_review.submitAnswer(correct);
+    m_review.advanceAnki(state.phase == 1 || state.phase == 3, state.dueAt);
+
+    ReviewRecord record;
+    record.id = m_currentQuestion.value(QStringLiteral("eventId")).toString();
+    record.kind = !counted ? QStringLiteral("retry") :
+        (newlyLearned ? QStringLiteral("study") : QStringLiteral("recall"));
+    record.direction = enToCn ? 1 : 0;
+    record.rating = rating;
+    record.phaseBefore = phaseBefore;
+    record.correct = correct;
+    record.counted = counted;
+    record.assisted = assisted;
+    record.reviewedAt = now;
+    record.durationMs = m_itemDurationMs;
+
+    // 队列已经前进，事务里的断点不能再携带上一题的答案。
+    m_currentQuestion.clear();
+    if (!m_user.saveProgress(m_dict.currentDictId(), state, record, snapshot(), newlyLearned, independent && !newlyLearned)) {
+        m_review = before;
+        m_currentQuestion = questionBefore;
+        setMessage(QStringLiteral("无法保存学习进度"), true);
+        return false;
+    }
+    if (newlyLearned) {
+        const QVector<int> learned = m_user.learnedIds(m_dict.currentDictId());
+        m_dict.setLearnedWords(QSet<int>(learned.constBegin(), learned.constEnd()));
+    }
+    emit statsChanged();
+    continueReview();
+    return true;
+}
+
 void WordController::advanceReview() {
-    if (!isReviewLikeMode(m_sessionMode)) return;
-    if (m_review.isFinished())
-        finishReview();
-    else
-        refreshReviewQuestion();
+    if (!reviewLike(m_sessionMode) || !m_review.answerSubmitted() ||
+        !m_currentQuestion.value(QStringLiteral("resolved")).toBool()) return;
+    flushTime();
+    const ReviewSession before = m_review;
+    const QVariantMap questionBefore = m_currentQuestion;
+    m_review.advance(nowSecs());
+    m_currentQuestion.clear();
+    if (!persistSession()) { m_review = before; m_currentQuestion = questionBefore; return; }
+    continueReview();
+}
+
+void WordController::continueReview() {
+    refreshReviewQuestion();
+    if (isActiveSession()) persistSession();
 }
 
 void WordController::finishReview() {
-    const bool wasConsolidate = (m_sessionMode == ModeConsolidate);
-    const bool wasRandomReview = (m_sessionMode == ModeRandomReview);
-    const bool wasErrorReview = (m_sessionMode == ModeErrorReview);
-    const int total = m_review.totalCount();
+    const int mode = m_sessionMode;
+    flushTime();
+    if (!m_user.clearSession(mode)) {
+        setMessage(QStringLiteral("无法保存学习进度"), true);
+        return;
+    }
+    const bool study = mode == ModeConsolidate;
+    const int total = study ? m_studyTotalForSummary : m_review.totalCount();
     const int correct = m_review.correctCount();
     const int wrong = m_review.wrongCount();
-
-    m_user.clearSession();
-    m_currentQuestion = QVariantMap();
+    m_currentCard.clear();
+    m_currentQuestion.clear();
+    m_hasUnfinished = m_user.loadSession().hasUnfinished();
+    if (total == 0) {
+        setSessionMode(ModeIdle);
+    } else {
+        const QString title = mode == ModeRandomReview ? QStringLiteral("自由练习完成") :
+            (dueCount() == 0 && newRemainingCount() == 0 && nextLearningText().isEmpty()
+                ? QStringLiteral("今日全部完成") : QStringLiteral("本次学习完成"));
+        m_currentSummary = {
+            {QStringLiteral("kind"), study ? QStringLiteral("study") : QStringLiteral("review")},
+            {QStringLiteral("title"), title}, {QStringLiteral("total"), total},
+            {QStringLiteral("correct"), correct}, {QStringLiteral("wrong"), wrong},
+            {QStringLiteral("accuracy"), total > 0 ? double(correct) / total : 0.0},
+            {QStringLiteral("due"), dueCount()}
+        };
+        setSessionMode(ModeSummary);
+    }
+    emit currentCardChanged();
     emit currentQuestionChanged();
-
-    QVariantMap summary;
-    summary[QStringLiteral("kind")] = wasConsolidate ? QStringLiteral("study")
-                                                     : QStringLiteral("review");
-    summary[QStringLiteral("title")] = wasConsolidate ? QStringLiteral("本轮完成")
-                                      : (wasErrorReview ? QStringLiteral("错词复习完成")
-                                      : (wasRandomReview ? QStringLiteral("随机复习完成")
-                                                         : QStringLiteral("复习完成")));
-    summary[QStringLiteral("total")] = total;
-    summary[QStringLiteral("correct")] = correct;
-    summary[QStringLiteral("wrong")] = wrong;
-    summary[QStringLiteral("accuracy")] = total > 0 ? double(correct) / total : 0.0;
-    summary[QStringLiteral("due")] = dueCount();
-    m_currentSummary = summary;
     emit currentSummaryChanged();
-
-    setSessionMode(ModeSummary);
-    m_hasUnfinished = false;
     emit unfinishedChanged();
     emit statsChanged();
 }
 
-void WordController::discardBrokenSession() {
-    m_user.clearSession();
-    m_currentCard = QVariantMap();
-    m_currentQuestion = QVariantMap();
-    m_hasUnfinished = false;
+SessionSnapshot WordController::snapshot() const {
+    SessionSnapshot out;
+    if (!isActiveSession()) return out;
+    out.mode = m_sessionMode;
+    out.slot = SessionSnapshot::slotForMode(m_sessionMode);
+    out.dictId = m_dict.currentDictId();
+    out.updatedAt = nowSecs();
+    if (m_sessionMode == ModeStudy) {
+        out.queueJson = m_study.toJson();
+    } else {
+        QJsonObject root = m_review.toObject();
+        root[QStringLiteral("question")] = QJsonObject::fromVariantMap(m_currentQuestion);
+        root[QStringLiteral("studyTotal")] = m_studyTotalForSummary;
+        out.queueJson = QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    }
+    return out;
+}
+
+bool WordController::persistSession() {
+    if (!isActiveSession()) return true;
+    if (m_user.saveSession(snapshot())) return true;
+    setMessage(QStringLiteral("无法保存学习进度"), true);
+    return false;
+}
+
+void WordController::resumeSession(const QString& action) {
+    if (!canStart()) { if (!m_lastMessage.isEmpty()) emit userMessage(m_lastMessage); return; }
+    const int slot = action == QStringLiteral("study") ? ModeStudy :
+        action == QStringLiteral("practice") ? ModeRandomReview : 0;
+    if (!action.isEmpty() && slot == 0) return;
+    const SessionSnapshot saved = m_user.loadSession(slot);
+    if (!saved.hasUnfinished()) return;
+    if (!openDict(saved.dictId)) {
+        setMessage(QStringLiteral("无法打开未完成学习的词库"), true);
+        return;
+    }
+    m_hasUnfinished = m_user.loadSession().hasUnfinished();
+    m_currentCard.clear();
+    m_currentQuestion.clear();
+    const int previousMode = m_sessionMode;
+    if (saved.mode == ModeStudy) {
+        if (!m_study.fromJson(saved.queueJson)) { discardBrokenSession(saved.slot); return; }
+        for (int id : m_dict.excludedIds()) m_study.removeWord(id);
+        setSessionMode(ModeStudy, false);
+        refreshStudyCard();
+    } else if (reviewLike(saved.mode)) {
+        if (!m_review.fromJson(saved.queueJson)) { discardBrokenSession(saved.slot); return; }
+        const QJsonObject root = QJsonDocument::fromJson(saved.queueJson.toUtf8()).object();
+        m_studyTotalForSummary = root.value(QStringLiteral("studyTotal")).toInt(m_review.totalCount());
+        m_review.prune(m_dict.excludedIds(), m_dict.learnedIds(),
+                       saved.mode == ModeReview ? newRemainingCount() : -1);
+        const qint64 wait = m_review.nextReadyAt() - nowSecs();
+        if (wait > 0) {
+            m_hasUnfinished = true;
+            emit dictChanged();
+            emit statsChanged();
+            setMessage(QStringLiteral("请在%1分钟后继续复习").arg((wait + 59) / 60), true);
+            return;
+        }
+        setSessionMode(saved.mode, false);
+        QVariantMap question = root.value(QStringLiteral("question")).toObject().toVariantMap();
+        const bool ready = m_review.prepareCurrent(nowSecs());
+        const bool safe = ready && questionSafe(question, m_review.currentWordId(), m_user.excludedWords());
+        if (safe) {
+            m_currentQuestion = question;
+            if (!question.contains(QStringLiteral("example")))
+                m_currentQuestion[QStringLiteral("example")] = m_dict.wordById(m_review.currentWordId()).bilingualExample();
+            m_currentQuestion[QStringLiteral("index")] = m_review.displayIndex();
+            m_currentQuestion[QStringLiteral("total")] = m_review.totalCount();
+            m_lastCorrectIndex = question.value(QStringLiteral("answerIndex"), -1).toInt();
+            m_currentQuestion[QStringLiteral("remaining")] = m_review.remainingCount();
+            if (!m_review.answerSubmitted() && question.value(QStringLiteral("isRecall")).toBool()) {
+                const bool assisted = question.value(QStringLiteral("answerRevealed")).toBool() ||
+                                      question.value(QStringLiteral("assisted")).toBool();
+                m_currentQuestion[QStringLiteral("assisted")] = assisted;
+                m_currentQuestion[QStringLiteral("answerRevealed")] = false;
+                if (saved.mode == ModeReview) {
+                    const auto state = m_user.wordState(saved.dictId, m_review.currentWordId());
+                    m_currentQuestion[QStringLiteral("intervalPreviews")] =
+                        ReviewSession::previewAnkiIntervals(state, nowSecs(), assisted);
+                }
+            }
+            resetItemTimer();
+            emit currentQuestionChanged();
+        } else {
+            m_currentQuestion = question;
+            refreshReviewQuestion();
+        }
+    } else {
+        discardBrokenSession(saved.slot);
+        return;
+    }
+    if (isActiveSession()) persistSession();
+    if (m_sessionMode != previousMode) emit sessionModeChanged();
+    emit dictChanged();
+    emit statsChanged();
+    emit unfinishedChanged();
+}
+
+void WordController::discardBrokenSession(int slot) {
+    const bool cleared = m_user.clearSession(slot);
+    m_hasUnfinished = m_user.loadSession().hasUnfinished();
+    if (!cleared) setMessage(QStringLiteral("无法保存学习进度"), true);
+    m_currentCard.clear();
+    m_currentQuestion.clear();
     setSessionMode(ModeIdle);
     emit currentCardChanged();
     emit currentQuestionChanged();
@@ -498,105 +955,142 @@ void WordController::discardBrokenSession() {
     emit statsChanged();
 }
 
-// ----------------------------- 中断恢复 -----------------------------
-
-void WordController::persistSession() {
-    SessionSnapshot snap;
-    snap.dictId    = m_dict.currentDictId();
-    snap.mode      = m_sessionMode;
-    snap.batchSize = m_batchSize;
-    snap.updatedAt = nowSecs();
-    if (m_sessionMode == ModeStudy)
-        snap.queueJson = m_study.toJson();
-    else if (isReviewLikeMode(m_sessionMode))
-        snap.queueJson = m_review.toJson();
-    else
-        return;  // 空闲不写
-
-    m_user.saveSession(snap);
-    m_hasUnfinished = true;
-}
-
-void WordController::resumeSession() {
-    const SessionSnapshot snap = m_user.loadSession();
-    if (!snap.hasUnfinished()) return;
-
-    if (snap.dictId.isEmpty()) {
-        discardBrokenSession();
-        return;
-    }
-
-    if (m_dict.currentDictId() != snap.dictId) {
-        if (!m_dict.open(snap.dictId)) {
-            discardBrokenSession();
-            return;
-        }
-        m_user.setSetting(QStringLiteral("current_dict"), snap.dictId);
-    } else if (!m_dict.isOpen()) {
-        if (!m_dict.open(snap.dictId)) {
-            discardBrokenSession();
-            return;
-        }
-    }
-    if (snap.batchSize > 0) m_batchSize = snap.batchSize;
-
-    if (snap.mode == ModeStudy) {
-        if (!m_study.fromJson(snap.queueJson)) {
-            discardBrokenSession();
-            return;
-        }
-        if (m_study.isFinished()) {
-            finishStudyEnterConsolidate();
-            return;
-        }
-        setSessionMode(ModeStudy);
-        refreshStudyCard();
-    } else if (isReviewLikeMode(snap.mode)) {
-        if (!m_review.fromJson(snap.queueJson)) {
-            discardBrokenSession();
-            return;
-        }
-        if (m_review.isFinished()) {
-            setSessionMode(snap.mode);
-            finishReview();
-            return;
-        }
-        setSessionMode(snap.mode);
-        refreshReviewQuestion();
-    } else {
-        discardBrokenSession();
-        return;
-    }
-
-    m_hasUnfinished = false;
-    emit dictChanged();
-    emit batchSizeChanged();
-    emit highDifficultyChanged();
-    emit unfinishedChanged();
-}
-
 void WordController::discardSession() {
-    m_user.clearSession();
-    m_hasUnfinished = false;
+    const int slot = isActiveSession() ? m_sessionMode : m_user.loadSession().slot;
+    if (slot == 0) return;
+    if (!m_user.clearSession(slot)) { setMessage(QStringLiteral("无法保存学习进度"), true); return; }
+    m_hasUnfinished = m_user.loadSession().hasUnfinished();
+    m_currentQuestion.clear();
+    m_currentCard.clear();
     setSessionMode(ModeIdle);
     emit unfinishedChanged();
 }
 
 void WordController::saveState() {
-    if (m_sessionMode != ModeIdle) persistSession();
+    flushTime();
+    persistSession();
 }
-
 void WordController::goHome() {
-    if (m_sessionMode != ModeIdle && m_sessionMode != ModeSummary) persistSession();
-    if (m_sessionMode == ModeSummary) {
-        m_currentSummary = QVariantMap();
-        emit currentSummaryChanged();
-    }
-    setSessionMode(ModeIdle);
-    const SessionSnapshot snap = m_user.loadSession();
-    m_hasUnfinished = snap.hasUnfinished();
+    if (isActiveSession() && !persistSession()) return;
+    m_hasUnfinished = m_user.loadSession().hasUnfinished();
+    m_currentCard.clear();
+    m_currentQuestion.clear();
     emit unfinishedChanged();
     emit statsChanged();
+    setSessionMode(ModeIdle);
+    emit currentCardChanged();
+    emit currentQuestionChanged();
+}
+
+void WordController::cutCurrentWord() {
+    const int id = m_sessionMode == ModeStudy ? m_study.currentWordId() :
+        (reviewLike(m_sessionMode) ? m_review.currentWordId() : -1);
+    if (id > 0) cutWord(id);
+}
+
+void WordController::cutWord(int wordId) {
+    const WordEntry entry = m_dict.wordById(wordId);
+    if (!entry.isValid() || m_dict.isExcluded(wordId)) return;
+    flushTime();
+    const StudySession studyBefore = m_study;
+    const ReviewSession reviewBefore = m_review;
+    const QVariantMap questionBefore = m_currentQuestion;
+    const QSet<QString> oldExclusions = m_user.excludedWords();
+    QSet<QString> exclusions = oldExclusions;
+    const QString key = DictDatabase::wordKey(entry.word);
+    exclusions.insert(key);
+    m_dict.setExcludedWords(exclusions);
+
+    SessionSnapshot saved;
+    if (isActiveSession()) {
+        if (m_sessionMode == ModeStudy) {
+            for (int id : m_dict.excludedIds()) m_study.removeWord(id);
+        } else {
+            m_review.prune(m_dict.excludedIds());
+            if (!questionSafe(m_currentQuestion, m_review.currentWordId(), exclusions))
+                m_currentQuestion.clear();
+            else {
+                m_currentQuestion[QStringLiteral("index")] = m_review.displayIndex();
+                m_currentQuestion[QStringLiteral("total")] = m_review.totalCount();
+                m_currentQuestion[QStringLiteral("remaining")] = m_review.remainingCount();
+            }
+        }
+        saved = snapshot();
+    } else {
+        saved = m_user.loadSession();
+        if (saved.hasUnfinished()) {
+            QSet<int> ids;
+            if (saved.dictId == m_dict.currentDictId()) {
+                ids = m_dict.excludedIds();
+            } else {
+                DictDatabase pending;
+                pending.scan(m_dictsDir);
+                if (pending.open(saved.dictId)) {
+                    pending.setExcludedWords(exclusions);
+                    ids = pending.excludedIds();
+                }
+            }
+            if (saved.mode == ModeStudy) {
+                StudySession pending;
+                if (pending.fromJson(saved.queueJson)) {
+                    for (int id : ids) pending.removeWord(id);
+                    saved.queueJson = pending.toJson();
+                    if (pending.isFinished() && pending.totalNew() == 0) saved.mode = ModeIdle;
+                }
+            } else if (reviewLike(saved.mode)) {
+                ReviewSession pending;
+                const QJsonObject metadata = QJsonDocument::fromJson(saved.queueJson.toUtf8()).object();
+                if (pending.fromJson(saved.queueJson)) {
+                    pending.prune(ids);
+                    QJsonObject root = pending.toObject();
+                    root[QStringLiteral("studyTotal")] = metadata.value(QStringLiteral("studyTotal"));
+                    QVariantMap question = metadata.value(QStringLiteral("question")).toObject().toVariantMap();
+                    if (!questionSafe(question, pending.currentWordId(), exclusions)) question.clear();
+                    else {
+                        question[QStringLiteral("index")] = pending.displayIndex();
+                        question[QStringLiteral("total")] = pending.totalCount();
+                    }
+                    root[QStringLiteral("question")] = QJsonObject::fromVariantMap(question);
+                    saved.queueJson = QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
+                    if (pending.isFinished()) saved.mode = ModeIdle;
+                }
+            }
+        }
+    }
+    WordState state = m_user.wordState(m_dict.currentDictId(), wordId);
+    state.status = 2;
+    state.phase = 2;
+    state.cutAt = nowSecs();
+    state.dueAt = 0;
+    state.errorFlag = 0;
+    state.pendingRepeat = 0;
+    ReviewRecord record;
+    record.id = newId();
+    record.kind = QStringLiteral("cut");
+    record.correct = true;
+    record.reviewedAt = state.cutAt;
+    record.durationMs = m_itemDurationMs;
+    if (!m_user.excludeWord(key, m_dict.currentDictId(), state, record, saved, m_dict.excludedIds())) {
+        m_study = studyBefore;
+        m_review = reviewBefore;
+        m_currentQuestion = questionBefore;
+        m_dict.setExcludedWords(oldExclusions);
+        setMessage(QStringLiteral("无法保存学习进度"), true);
+        return;
+    }
+    if (m_sessionMode == ModeStudy) {
+        refreshStudyCard();
+        persistSession();
+    } else if (reviewLike(m_sessionMode)) {
+        if (m_currentQuestion.isEmpty()) refreshReviewQuestion();
+        else emit currentQuestionChanged();
+        persistSession();
+    } else {
+        m_hasUnfinished = m_user.loadSession().hasUnfinished();
+        emit unfinishedChanged();
+    }
+    emit statsChanged();
+    emit dictChanged();
 }
 
 } // namespace word

@@ -32,14 +32,17 @@ public:
     // 参数绑定（占位符从 1 开始）
     void bind(int index, int value);
     void bind(int index, qint64 value);
+    void bind(int index, double value);
     void bind(int index, const QString& value);
 
     // 单步执行；有数据行返回 true，结束返回 false
     bool step();
+    bool execute(); // succeeds only on SQLITE_DONE
 
     // 取列值（列从 0 开始）
     int      columnInt(int col) const;
     qint64   columnInt64(int col) const;
+    double   columnDouble(int col) const;
     QString  columnText(int col) const;
 
     // 重置以便复用（重新 bind 后再 step）
@@ -61,6 +64,7 @@ public:
     // 打开数据库；readOnly=true 时以只读模式打开（词库库）。
     bool open(const QString& path, bool readOnly = false);
     void close();
+    void swap(Sqlite& other) noexcept { qSwap(m_db, other.m_db); }
     bool isOpen() const { return m_db != nullptr; }
 
     sqlite3* handle() const { return m_db; }
@@ -72,8 +76,8 @@ public:
     Stmt prepare(const QString& sql) { return Stmt(m_db, sql); }
 
     // 事务
-    void begin()    { exec(QStringLiteral("BEGIN")); }
-    void commit()   { exec(QStringLiteral("COMMIT")); }
+    bool begin()    { return exec(QStringLiteral("BEGIN IMMEDIATE")); }
+    bool commit()   { return exec(QStringLiteral("COMMIT")); }
     void rollback() { exec(QStringLiteral("ROLLBACK")); }
 
     QString lastError() const;

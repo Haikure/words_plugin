@@ -2,71 +2,133 @@ import QtQuick 2.12
 import "qrc:/qml/commons"
 import "components"
 
-// 背单词插件根页面。固定 320×170，深色主题。
-// 必须声明 backButtonClicked()，宿主据此销毁插件页（即退出插件）。
+// 背单词插件根页面。固定 320×170，zhiri_plugin 深色中性灰 + 湖蓝主题。
 Rectangle {
     id: root
     width: 320
     height: 170
     radius: 8
     clip: true
-    gradient: Gradient {
-        GradientStop { position: 0.0; color: appTheme.bgAlt }
-        GradientStop { position: 0.54; color: appTheme.bg }
-        GradientStop { position: 1.0; color: "#070A0F" }
-    }
+    color: appTheme.bg
 
     signal backButtonClicked()
     property string pluginName: ""
 
-    // 主题
     Theme { id: appTheme }
 
+    // 柔和顶部光晕，避免平面僵硬感
     Rectangle {
-        width: parent.width + 80
-        height: 34
-        x: -34
-        y: -12
-        rotation: -8
-        color: appTheme.accentSoft
-        opacity: 0.34
+        width: parent.width
+        height: 48
+        anchors.top: parent.top
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: appTheme.accentSoft }
+            GradientStop { position: 1.0; color: "transparent" }
+        }
+        opacity: 0.45
     }
 
-    Rectangle {
-        width: parent.width + 60
-        height: 22
-        x: -20
-        y: parent.height - 25
-        rotation: 6
-        color: appTheme.accentAltSoft
-        opacity: 0.24
-    }
-
-    // mode==0（空闲）时显示哪个内部页：home / dictSelect
+    // 空闲时在主页、词库、易忘词和设置之间切换。
     property string internalPage: "home"
+    property string pendingAction: ""
+    property var openedPages: ["home"]
+    readonly property int sessionMode: wordController ? wordController.sessionMode : 0
+    readonly property bool appActive: Qt.application.active
+    onAppActiveChanged: if (wordController) wordController.setPageActive(root.visible && appActive)
+    onVisibleChanged: if (wordController) wordController.setPageActive(root.visible && appActive)
+    Component.onCompleted: if (wordController) wordController.setPageActive(root.visible && appActive)
+    Component.onDestruction: if (wordController) {
+        wordController.setPageActive(false);
+        wordController.saveState();
+    }
 
-    // 简易 toast
     function toast(msg) { toastText.text = msg; toastRect.opacity = 1; toastTimer.restart(); }
+    function showPage(page) {
+        if (openedPages.indexOf(page) < 0) openedPages = openedPages.concat([page]);
+        internalPage = page;
+    }
+    function startSession(action) {
+        if (!wordController) return;
+        var started = action === "practice" ? wordController.startPractice()
+                    : wordController.startStudy();
+        if (started) root.internalPage = "home";
+        if (!started && wordController.lastMessage) root.toast(wordController.lastMessage);
+    }
+    function requestSession(action) {
+        if (!wordController) return;
+        var pending = action === "practice" ? wordController.hasUnfinishedPractice
+                    : wordController.hasUnfinishedStudy;
+        if (pending) {
+            root.pendingAction = action;
+            resumeDialog.show();
+        } else {
+            root.startSession(action);
+        }
+    }
+    function startExtraSession(count) {
+        if (!wordController) return;
+        if (wordController.startExtraStudy(count)) root.internalPage = "home";
+        else if (wordController.lastMessage) root.toast(wordController.lastMessage);
+    }
 
-    // 退出插件（保存进度后通知宿主销毁）
+    Connections {
+        target: wordController
+        ignoreUnknownSignals: true
+        function onUserMessage(message) { root.toast(message); }
+    }
+
     function exitPlugin() {
+        if (wordController) wordController.setPageActive(false);
         if (wordController) wordController.saveState();
         root.backButtonClicked();
     }
 
-    // ---- 页面路由 ----
+    // 空闲页首次打开后保留，切换时只改变可见性。
+    Item {
+        anchors.fill: parent
+        z: 2
+        visible: root.sessionMode === 0
+        Loader {
+            anchors.fill: parent
+            visible: root.internalPage === "home"
+            enabled: visible
+            sourceComponent: homeComp
+        }
+        Loader {
+            anchors.fill: parent
+            visible: root.internalPage === "settings"
+            enabled: visible
+            active: root.openedPages.indexOf("settings") >= 0
+            sourceComponent: settingsComp
+        }
+        Loader {
+            anchors.fill: parent
+            visible: root.internalPage === "dictSelect"
+            enabled: visible
+            active: root.openedPages.indexOf("dictSelect") >= 0
+            sourceComponent: dictComp
+        }
+        Loader {
+            anchors.fill: parent
+            visible: root.internalPage === "forgetful"
+            enabled: visible
+            active: root.openedPages.indexOf("forgetful") >= 0
+            sourceComponent: forgetfulComp
+        }
+    }
     Loader {
         id: pageLoader
         anchors.fill: parent
         z: 2
+        visible: root.sessionMode !== 0
+        enabled: visible
+        active: root.sessionMode !== 0
         sourceComponent: {
-            var m = wordController ? wordController.sessionMode : 0;
+            var m = root.sessionMode;
             if (m === 1) return studyComp;
-            if (m === 2 || m === 3 || m === 5 || m === 6) return reviewComp;
+            if (m === 2 || m === 3 || m === 5) return reviewComp;
             if (m === 4) return summaryComp;
-            if (root.internalPage === "dictSelect") return dictComp;
-            if (root.internalPage === "errorBook") return errorComp;
-            return homeComp;
+            return null;
         }
     }
 
@@ -74,17 +136,20 @@ Rectangle {
         id: homeComp
         HomePage {
             theme: appTheme
-            onRequestStudy: {
-                if (wordController && !wordController.startStudy())
-                    root.toast("没有新词可学啦，去复习吧");
-            }
-            onRequestReview: {
-                if (wordController && !wordController.startReview())
-                    root.toast("暂无可复习的单词");
-            }
-            onRequestDictSelect: root.internalPage = "dictSelect"
-            onRequestErrorBook: root.internalPage = "errorBook"
+            onRequestStudy: root.requestSession("study")
+            onRequestExtraStudy: root.startExtraSession(count)
+            onRequestPractice: root.requestSession("practice")
+            onRequestForgetfulWords: root.showPage("forgetful")
+            onRequestDictSelect: root.showPage("dictSelect")
+            onRequestSettings: root.showPage("settings")
             onRequestExit: root.exitPlugin()
+        }
+    }
+    Component {
+        id: forgetfulComp
+        ForgetfulWordsPage {
+            theme: appTheme
+            onBack: root.internalPage = "home"
         }
     }
     Component {
@@ -95,14 +160,10 @@ Rectangle {
         }
     }
     Component {
-        id: errorComp
-        ErrorBookPage {
+        id: settingsComp
+        SettingsPage {
             theme: appTheme
             onBack: root.internalPage = "home"
-            onRequestErrorReview: {
-                if (wordController && !wordController.startErrorReview())
-                    root.toast("错词本里还没有词");
-            }
         }
     }
     Component {
@@ -124,51 +185,66 @@ Rectangle {
         SummaryPage {
             theme: appTheme
             onDone: if (wordController) wordController.goHome()
+            onRequestExtraStudy: root.startExtraSession(count)
         }
     }
 
-    // ---- 续学弹窗 ----
     YTwoButtonDialog {
         id: resumeDialog
         anchors.fill: parent
-        z: 999
-        tipItem.text: "上次有未完成的学习，是否继续？"
-        onClickedConfirm: { if (wordController) wordController.resumeSession(); close(); }
-        onClickedCancel:  { if (wordController) wordController.discardSession(); close(); }
+        z: 10
+        tipItem.text: root.pendingAction === "practice" ? "继续上次练习？"
+                    : "继续上次学习？"
+        Component.onCompleted: {
+            // 320×170 宿主的左键发出 clickedCancel，右键发出 clickedConfirm，别名与信号相反。
+            if (resumeDialog.buttonItemConfirm && resumeDialog.buttonItemCancel) {
+                resumeDialog.buttonItemConfirm.text = "重新开始";
+                resumeDialog.buttonItemCancel.text = "继续";
+            }
+        }
+        onClickedCancel: {
+            resumeDialog.close();
+            // 新一轮创建成功后直接覆盖断点，启动失败时保留原队列。
+            root.startSession(root.pendingAction);
+        }
+        onClickedConfirm: {
+            resumeDialog.close();
+            if (wordController) {
+                wordController.resumeSession(root.pendingAction);
+                if (wordController.sessionMode !== 0) root.internalPage = "home";
+            }
+        }
     }
 
-    // ---- toast ----
     Rectangle {
         id: toastRect
-        z: 1000
+        z: 20
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 16
-        radius: 6
+        // 学习时在顶栏显示提示，留出底部的答案和评分按钮。
+        readonly property bool studying: wordController && [1,2,3,5].indexOf(wordController.sessionMode) >= 0
+        y: studying ? 3 : parent.height - height - 10
+        height: 24
+        width: Math.min(parent.width - 24, toastText.implicitWidth + 20)
+        radius: 12
         color: appTheme.surfaceRaised
         border.width: 1
-        border.color: appTheme.border
+        border.color: appTheme.accentLine
         opacity: 0
-        width: toastText.width + 24
-        height: toastText.height + 14
-        Behavior on opacity { NumberAnimation { duration: 200 } }
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 160 } }
+
         Text {
             id: toastText
+            objectName: "toastText"
             anchors.centerIn: parent
             color: appTheme.textPrimary
+            font.pixelSize: 11
             font.family: appTheme.fontFamily
-            font.pixelSize: 12
         }
-        Timer { id: toastTimer; interval: 1600; onTriggered: toastRect.opacity = 0 }
-    }
-
-    Component.onCompleted: {
-        if (wordController && wordController.hasUnfinishedSession)
-            resumeDialog.show();
-    }
-
-    // 页面被宿主销毁（退出插件/切页/Home键）时兜底保存进度
-    Component.onDestruction: {
-        if (wordController) wordController.saveState();
+        Timer {
+            id: toastTimer
+            interval: 1800
+            onTriggered: toastRect.opacity = 0
+        }
     }
 }

@@ -6,8 +6,8 @@ Rectangle {
     property var theme
     property string text: ""
     property bool primary: false
-    property bool enabled: true
     property bool selected: false
+    property string icon: ""
     signal clicked()
 
     implicitHeight: 30
@@ -21,27 +21,35 @@ Rectangle {
         if (selected) return theme.accentSoft;
         return theme.surfaceRaised;
     }
-    border.width: primary ? 0 : 1
-    border.color: selected ? (theme ? theme.accent : "#78D6C6")
-                           : (theme ? theme.border : "#2B3646")
+    border.width: 1
+    border.color: Qt.darker(color, 1.24)
 
     Behavior on color { ColorAnimation { duration: 180; easing.type: Easing.OutCubic } }
     Behavior on border.color { ColorAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
-    Text {
+    Row {
         anchors.centerIn: parent
-        text: root.text
-        color: {
-            if (root.primary) return "#07110F";
-            if (root.selected) return theme ? theme.accent : "#78D6C6";
-            return theme ? theme.textPrimary : "#F4F7F8";
+        spacing: 6
+        AppIcon {
+            visible: root.icon !== ""
+            anchors.verticalCenter: parent.verticalCenter
+            kind: root.icon
+            width: 18
+            height: 18
+            ink: label.color
         }
-        font.family: theme ? theme.fontFamily : "sans-serif"
-        font.pixelSize: 12
-        font.bold: root.primary || root.selected
+        Text {
+            id: label
+            anchors.verticalCenter: parent.verticalCenter
+            text: root.text
+            color: root.primary ? "#FFFFFF" : (root.selected ? theme.accentText : theme.textPrimary)
+            font.family: theme ? theme.fontFamily : "sans-serif"
+            font.pixelSize: 12
+            font.bold: root.primary || root.selected
+        }
     }
 
-    scale: pressArea.pressed ? 0.96 : (pressArea.containsMouse ? 1.02 : 1.0)
+    scale: pressArea.pressed ? 0.96 : 1.0
     Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
 
     MouseArea {

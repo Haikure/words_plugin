@@ -3,8 +3,8 @@
 // ---------------------------------------------------------------------------
 // StudySession —— 学习会话（纯新词展示流 + 二选一强化）
 //
-// 行为（对应 need.md "学习功能"）：
-//   * 本轮从未学新词中选 batchSize 个（计数项）
+// 兼容旧版未完成学习断点：
+//   * 使用保存的新词队列（计数项）
 //   * 学习阶段只走本轮新词，不再随机穿插旧词
 //   * 每张卡支持 记得 / 忘记了 二选一判断
 //   * 忘记了 会在稍后再次出现，形成学习阶段延迟强化
@@ -15,6 +15,7 @@
 
 #include <QString>
 #include <QVector>
+#include <QHash>
 
 namespace word {
 
@@ -42,7 +43,11 @@ public:
     int  currentWordId() const;       // 当前项的词 id，-1 表示无
     bool currentIsReview() const;     // 当前项是否为强化回看项（不计数）
 
-    void submitRating(StudyRating rating);
+    void submitRating(StudyRating rating, qint64 now = 0);
+    bool prepareCurrent(qint64 now);
+    void removeWord(int wordId);
+    int completedNew() const;
+    const QVector<int>& deferredWordIds() const { return m_deferred; }
 
     // 进度
     int totalNew() const { return m_totalNew; }       // 本轮新词总数
@@ -58,9 +63,11 @@ private:
         int wordId = 0;
         bool counted = false;
         int reinforceLevel = 0;
+        qint64 notBefore = 0;
     };
 
-    void insertDelayedReinforce(int wordId, int minGap, int maxGap, int minSameWordGap, int level);
+    void insertDelayedReinforce(int wordId, int minGap, int maxGap,
+                               int minSameWordGap, int level, qint64 now);
     bool hasPendingReinforceForWord(int wordId) const;
     bool canInsertReinforceAt(int wordId, int pos, int minSameWordGap, bool avoidReinforceNeighbor) const;
 
@@ -69,6 +76,8 @@ private:
     int           m_totalNew = 0;
     QVector<int>  m_roundNewWords;
     int           m_pendingReinforce = 0;
+    QHash<int, int> m_reinforceAttempts;
+    QVector<int>  m_deferred;
 };
 
 } // namespace word

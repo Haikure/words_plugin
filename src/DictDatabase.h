@@ -1,90 +1,85 @@
 #pragma once
 
-// ---------------------------------------------------------------------------
-// DictDatabase —— 词库（只读）访问层
-//
-// 职责：
-//   * 扫描 dicts/ 目录下所有 .db 词库，读取其 dict_meta 元信息
-//   * 打开/切换当前词库
-//   * 按 id 查单词、按词频列出待学单词、随机抽取复习干扰项
-// 词库为只读，随插件分发；一个 .db 文件对应一个词库。
-// ---------------------------------------------------------------------------
-
 #include "Sqlite.h"
 
 #include <QString>
+#include <QSet>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
 
 namespace word {
 
-// 单词条目（与 words 表字段对应）
 struct WordEntry {
-    int     id = 0;
+    int id = 0;
     QString word;
     QString phonetic;
     QString definition;
     QString translation;
     QString pos;
     QString tag;
-    int     frq = 0;
+    int frq = 0;
     QString exchange;
 
     bool isValid() const { return id > 0; }
-    // 转成给 QML 用的 map（已处理换行、解析 exchange）
+    QStringList bilingualExample() const;
     QVariantMap toVariantMap() const;
 };
 
-// 一个词库的元信息（来自 dict_meta + 文件名）
 struct DictInfo {
-    QString dictId;     // 词库唯一标识（取文件名去扩展名）
-    QString fileName;   // 文件名（含 .db）
-    QString name;       // 显示名称
+    QString dictId;
+    QString fileName;
+    QString name;
     QString description;
     QString version;
-    int     wordCount = 0;
+    int wordCount = 0;
 };
 
 class DictDatabase {
 public:
-    DictDatabase() = default;
-
-    // 扫描词库目录，填充可用词库列表。返回找到的词库数。
     int scan(const QString& dictsDir);
-
     const QVector<DictInfo>& dicts() const { return m_dicts; }
-
-    // 打开指定 dictId 的词库为当前词库。
     bool open(const QString& dictId);
+    void swap(DictDatabase& other) noexcept;
     bool isOpen() const { return m_db.isOpen(); }
-
     const DictInfo& currentInfo() const { return m_current; }
     QString currentDictId() const { return m_current.dictId; }
     int totalWords() const { return m_current.wordCount; }
 
-    // 按词条 id 查询单词。
     WordEntry wordById(int id);
-
-    // 返回所有词条 id，按当代词频 frq 升序（0 排最后），用于决定学习顺序。
     QVector<int> allWordIdsByFreq();
+    QStringList distractors(int count, int excludeId, bool enToCn, QStringList* wordKeys = nullptr);
+    QStringList randomTranslations(int count, int excludeId) { return distractors(count, excludeId, true); }
+    QStringList randomWords(int count, int excludeId) { return distractors(count, excludeId, false); }
 
-    // 随机抽取 count 个中文释义（排除 excludeId），作为复习干扰项。
-    QStringList randomTranslations(int count, int excludeId);
-    // 优先抽取与 correctWord 同词根/同词缀词条的中文释义，不足时回退随机释义。
-    QStringList difficultTranslations(int count, int excludeId,
-                                      const QString& correctWord,
-                                      const QString& correctTranslation);
-    // 随机抽取 count 个单词（排除 excludeId），作为复习干扰项。
-    QStringList randomWords(int count, int excludeId);
-    // 优先抽取与 correctWord 同词根/同词缀的英文干扰项，不足时回退随机词。
-    QStringList difficultWords(int count, int excludeId, const QString& correctWord);
+    static QString wordKey(const QString& text);
+    void setExcludedWords(const QSet<QString>& words);
+    void setLearnedWords(const QSet<int>& ids) { m_learnedIds = ids; }
+    const QSet<int>& learnedIds() const { return m_learnedIds; }
+    const QSet<int>& excludedIds() const { return m_excludedIds; }
+    bool isExcluded(int id) const { return m_excludedIds.contains(id); }
 
 private:
-    QString          m_dictsDir;
+    struct Candidate {
+        int id = 0;
+        QString word;
+        QString translation;
+        QString pos;
+        QString meaning;
+        QSet<QString> senses;
+        int frq = 0;
+    };
+
+    void loadCandidates();
+    QString m_dictsDir;
     QVector<DictInfo> m_dicts;
-    DictInfo         m_current;
-    Sqlite           m_db;
+    DictInfo m_current;
+    Sqlite m_db;
+    QVector<int> m_allIds;
+    QVector<Candidate> m_candidates;
+    QSet<QString> m_excludedWords;
+    QSet<int> m_excludedIds;
+    QSet<int> m_learnedIds;
 };
 
 } // namespace word

@@ -1,39 +1,43 @@
 import QtQuick 2.12
 
-// 深色高对比主题。集中管理配色与字体，由 main.qml 注入各页面。
+// zhiri_plugin 深色中性灰 + 湖蓝主题，保留本插件字体。
 Item {
     id: root
     visible: false
 
-    // 背景层次
-    readonly property color bg:            "#0B0F14"
-    readonly property color bgAlt:         "#101923"
-    readonly property color surface:       "#141A22"
-    readonly property color surfaceRaised: "#1B2430"
-    readonly property color surfaceGlass:  "#202C39"
-    readonly property color border:        "#2B3646"
+    // 背景与表面层次（来自 zhiri_plugin）
+    readonly property color bg:            "#0D0E14"
+    readonly property color bgAlt:         "#12141D"
+    readonly property color surface:       "#1A1B21"
+    readonly property color surfaceRaised: "#22242D"
+    readonly property color surfaceGlass:  "#25303C"
+    readonly property color border:        "#2C2D34"
 
-    // 文字
-    readonly property color textPrimary:   "#F4F7F8"
-    readonly property color textSecondary: "#A9B7C3"
-    readonly property color textFaint:     "#647482"
+    // 文字层次
+    readonly property color textPrimary:   "#EBECF2"
+    readonly property color textSecondary: "#D2D4DC"
+    readonly property color textFaint:     "#90929A"
 
-    // 强调
-    readonly property color accent:        "#78D6C6"
-    readonly property color accentDeep:    "#2BA99A"
-    readonly property color accentSoft:    "#163733"
-    readonly property color accentAlt:     "#F0B45A"
-    readonly property color accentAltSoft: "#3A2C18"
+    // 湖蓝主强调色
+    readonly property color accent:        "#3676B3"
+    readonly property color accentDeep:    "#2A5E91"
+    readonly property color accentText:    "#8BB0D6"
+    readonly property color accentSoft:    "#25303C"
+    readonly property color accentLine:    "#335C84"
+    readonly property color accentAlt:     "#D9A45B"
+    readonly property color accentAltSoft: "#33291A"
 
-    // 语义色
-    readonly property color success:       "#8CD879"
-    readonly property color successSoft:   "#20371F"
-    readonly property color danger:        "#FF7A7A"
-    readonly property color dangerSoft:    "#3B2226"
-    readonly property color warning:       "#F0B45A"
-    readonly property color warningSoft:   "#3A2C18"
+    // 语义色（适配 Anki 4 级评分与反馈）
+    readonly property color success:       "#6CC484"
+    readonly property color successSoft:   "#1D3124"
+    readonly property color danger:        "#E06C75"
+    readonly property color dangerSoft:    "#351F23"
+    readonly property color warning:       "#D9A45B"
+    readonly property color warningSoft:   "#33291A"
+    readonly property color easy:          "#68B5E8"
+    readonly property color easySoft:      "#1D2E3B"
 
-    // 全局字体。只需把 qml/ 下的 ttf 文件名填到这里；加载失败时回退到微软雅黑。
+    // 保留本插件字体：加载 qml/ 下的 LXGWWenKai-Regular.ttf，失败时回退微软雅黑
     readonly property string fontFileName: "LXGWWenKai-Regular.ttf"
     readonly property string fallbackFontFamily: "Microsoft YaHei"
     readonly property string fontFamily: fontLoader.name !== "" ? fontLoader.name : fallbackFontFamily

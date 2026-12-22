@@ -1,184 +1,389 @@
 import QtQuick 2.12
 import "components"
 
-// 复习页：题干 + 四选一，点错标红留在本题，点对后自动进入下一题。
-Flickable {
+// Anki 翻卡学习页 + 自由练习（选择题）页
+Item {
     id: root
     property var theme
     signal back()
 
     readonly property var q: wordController ? wordController.currentQuestion : ({})
-    // 一题可多次作答：点错标红并保留题目，直到点中正确项才进入下一题。
-    property int firstPick: -1    // 首次作答项：仅此一次交给后端结算复习调度
-    property var wrongPicks: []   // 已点错的项索引（标红，可多个）
-    property int correctPick: -1  // 点中正确项的索引；>=0 表示本题完成
-    readonly property bool resolved: correctPick >= 0
+    readonly property bool isAnki: Boolean(q && q.isAnki)
+    readonly property bool isRecall: Boolean(q && q.isRecall)
+    readonly property bool revealed: Boolean(q && q.answerRevealed)
+    readonly property bool resolved: Boolean(q && q.resolved)
+    readonly property bool askEnToCn: Boolean(q && q.askEnToCn)
+    readonly property var previews: (q && q.intervalPreviews) ? q.intervalPreviews : ["1分", "6分", "10分", "4天"]
 
-    Connections {
-        target: wordController
-        ignoreUnknownSignals: true
-        function onCurrentQuestionChanged() {
-            root.firstPick = -1;
-            root.wrongPicks = [];
-            root.correctPick = -1;
-            feedbackTimer.stop();
-            scrollTopAnim.stop();
-            scrollTopAnim.from = root.contentY;
-            scrollTopAnim.to = 0;
-            scrollTopAnim.start();
-        }
+    readonly property string phaseLabel: {
+        if (q.isConsolidate) return "巩固";
+        if (!isAnki) return "自由练习";
+        if (q.isNewCard) return "新词";
+        if (q.cardPhase === 1) return "学习中";
+        if (q.cardPhase === 3) return "重学中";
+        return "复习";
     }
 
-    NumberAnimation {
-        id: scrollTopAnim
-        target: root
-        property: "contentY"
-        duration: 360
-        easing.type: Easing.OutCubic
+    TopBar {
+        id: topBar
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        theme: root.theme
+        title: root.phaseLabel
+        rightText: root.isAnki
+                   ? ("剩 " + (q.remaining || 0))
+                   : ((q.index || 1) + "/" + (q.total || 1))
+        actionIcon: "cut"
+        actionText: "斩"
+        onBackClicked: root.back()
+        onActionClicked: if (wordController) wordController.cutCurrentWord()
     }
 
-    Timer {
-        id: feedbackTimer
-        interval: 850
-        onTriggered: if (wordController) wordController.advanceReview()
-    }
+    Item {
+        visible: root.isRecall
+        anchors.top: topBar.bottom
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: 8
+        anchors.topMargin: 6
 
-    function choose(idx) {
-        if (root.correctPick >= 0) return;             // 已点对，本题锁定
-        if (root.wrongPicks.indexOf(idx) >= 0) return; // 该项已标红，忽略重复点击
-
-        var correct;
-        if (root.firstPick < 0) {
-            // 首次作答：交给后端结算长期复习状态与计数，并以其判定为准。
-            root.firstPick = idx;
-            correct = wordController ? wordController.answerReview(idx)
-                                     : (idx === root.q.answerIndex);
-        } else {
-            // 后续作答：本题已结算，仅在前端判断对错，引导用户点到对为止。
-            correct = (idx === root.q.answerIndex);
-        }
-
-        if (correct) {
-            root.correctPick = idx;
-            feedbackTimer.start();      // 展示正确反馈后进入下一题
-        } else {
-            var arr = root.wrongPicks.slice();
-            arr.push(idx);
-            root.wrongPicks = arr;      // 重新赋值以触发选项重新着色
-        }
-    }
-
-    contentWidth: width
-    contentHeight: Math.max(height + 1, col.height + 14)
-    clip: true
-    boundsBehavior: Flickable.StopAtBounds
-
-    Column {
-        id: col
-        x: 10
-        y: 7
-        width: root.width - 20
-        spacing: 6
-
-        TopBar {
+        FlipCard {
+            id: card
+            anchors.fill: parent
+            anchors.bottomMargin: 43
             theme: root.theme
-            width: parent.width
-            title: q.isErrorReview ? "错词复习"
-                 : (q.isConsolidate ? "巩固" : (q.isRandomReview ? "随机复习" : "复习"))
-            rightText: (q.index ? q.index : 0) + " / " + (q.total ? q.total : 0)
-            onBack: root.back()
+            eventId: q.eventId || ""
+            prompt: q.prompt || ""
+            phonetic: q.promptPhonetic || ""
+            answer: q.answer || ""
+            answerPhonetic: q.answerPhonetic || ""
+            example: q.example || []
+            englishPrompt: root.askEnToCn
+            revealed: root.revealed
         }
 
-        Rectangle {
-            id: promptCard
-            width: parent.width
-            height: Math.max(50, promptCol.height + 16)
-            radius: 7
-            color: theme ? theme.surface : "#141A22"
-            border.width: 1
-            border.color: theme ? theme.border : "#2B3646"
-            clip: true
+        Item {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 36
+            enabled: !card.flipping
 
-            Rectangle {
-                width: 78
-                height: parent.height + 12
-                anchors.right: parent.right
-                color: theme ? theme.accentSoft : "#163733"
-                opacity: 0.34
-                rotation: -10
+            PillButton {
+                objectName: "revealAnswer"
+                theme: root.theme
+                visible: !card.showBack && !root.resolved
+                anchors.fill: parent
+                primary: true
+                icon: "eye"
+                text: "显示答案"
+                onClicked: if (wordController && !root.revealed) wordController.revealRecall()
             }
 
-            Column {
-                id: promptCol
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 2
+            Row {
+                visible: card.showBack && !root.resolved
+                anchors.fill: parent
+                spacing: 5
 
+                Repeater {
+                    model: root.isAnki ? [
+                        { rating: 1, label: "重来", bg: theme.dangerSoft, ink: theme.danger },
+                        { rating: 2, label: "困难", bg: theme.warningSoft, ink: theme.warning },
+                        { rating: 3, label: "良好", bg: theme.successSoft, ink: theme.success },
+                        { rating: 4, label: "简单", bg: theme.easySoft, ink: theme.easy }
+                    ] : [
+                        { rating: 1, label: "忘记了", bg: theme.dangerSoft, ink: theme.danger },
+                        { rating: 0, label: "记得", bg: theme.successSoft, ink: theme.success }
+                    ]
+                    delegate: Rectangle {
+                        objectName: root.isAnki ? "ankiRating" + modelData.rating
+                                                 : (index === 0 ? "recallAgain" : "recallGood")
+                        width: root.isAnki ? (parent.width - 15)/4 : (parent.width - 5)/2
+                        height: parent.height
+                        radius: 8
+                        color: rateMa.pressed ? Qt.lighter(modelData.bg, 1.35) : modelData.bg
+                        border.width: 1
+                        border.color: Qt.darker(color, 1.25)
+                        scale: rateMa.pressed ? 0.94 : 1.0
+                        Behavior on scale { NumberAnimation { duration: 70 } }
+
+                        Column {
+                            anchors.centerIn: parent
+                            spacing: 1
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: modelData.label
+                                color: modelData.ink
+                                font.pixelSize: 12
+                                font.bold: true
+                                font.family: theme.fontFamily
+                            }
+                            Text {
+                                visible: root.isAnki
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: root.previews[index] || ""
+                                color: theme.textSecondary
+                                font.pixelSize: 9
+                                font.family: theme.fontFamily
+                            }
+                        }
+                        MouseArea {
+                            id: rateMa
+                            anchors.fill: parent
+                            onClicked: {
+                                if (!wordController) return;
+                                if (root.isAnki) {
+                                    wordController.rateAnki(modelData.rating);
+                                } else {
+                                    wordController.rateRecall(modelData.rating);
+                                    if (wordController.currentQuestion.resolved) wordController.advanceReview();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            PillButton {
+                visible: root.resolved
+                theme: root.theme
+                anchors.fill: parent
+                primary: true
+                text: "下一题"
+                onClicked: if (wordController) wordController.advanceReview()
+            }
+        }
+    }
+
+    // 选择题。拖动长选项只滚动文字，轻触才提交。
+    Item {
+        id: practice
+        objectName: "practiceCard"
+        readonly property bool entering: practiceSlide.running
+        readonly property string eventId: q.eventId || ""
+        readonly property bool answered: root.resolved && !root.isRecall
+        readonly property int promptHeight: 40
+        property real expansion: 0
+        property bool ready: false
+        Component.onCompleted: { expansion = answered ? 1 : 0; ready = true; }
+        onAnsweredChanged: {
+            if (!ready) return;
+            expand.stop();
+            if (answered) expand.start();
+            else expansion = 0;
+        }
+        NumberAnimation {
+            id: expand
+            target: practice
+            property: "expansion"
+            from: 0
+            to: 1
+            duration: 290
+            easing.type: Easing.InOutCubic
+        }
+        transform: WordTransition { id: practiceSlide; eventId: practice.eventId }
+        opacity: 0.35 + 0.65 * practiceSlide.progress
+        visible: !root.isRecall
+        anchors.top: topBar.bottom
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: 8
+        anchors.topMargin: 5
+        clip: true
+
+        onEventIdChanged: {
+            settle.stop();
+            practicePrompt.x = 0;
+            practicePrompt.resetPress();
+            promptPane.reset();
+            practiceBack.reset();
+        }
+
+        NumberAnimation {
+            id: settle
+            target: practicePrompt
+            property: "x"
+            duration: 160
+            easing.type: Easing.OutCubic
+            onFinished: {
+                if (to < 0 && practice.answered && wordController)
+                    wordController.advanceReview();
+                // 保存失败时仍留在本题，允许再次滑动。
+                practicePrompt.x = 0;
+            }
+        }
+
+        PressureCard {
+            id: practicePrompt
+            objectName: "practicePrompt"
+            theme: root.theme
+            compactGlow: !practice.answered
+            pressEnabled: !practice.answered
+            scrolling: promptPane.dragging
+            width: parent.width
+            height: practice.promptHeight + (practice.height - practice.promptHeight) * practice.expansion
+            radius: 9 + 2 * practice.expansion
+            border.color: practice.answered ? theme.accentLine : theme.border
+            opacity: width > 0 ? 1 + 0.55 * x / width : 1
+
+            ScrollPane {
+                id: promptPane
+                x: 3
+                y: 3
+                width: parent.width - 6
+                height: practice.promptHeight - 6
+                opacity: Math.max(0, 1 - 2 * practice.expansion)
+                visible: opacity > 0
+                enabled: !practice.answered
+                contentHeight: promptText.height
                 Text {
-                    width: parent.width
-                    text: q.prompt ? q.prompt : ""
-                    color: theme ? theme.textPrimary : "#F4F7F8"
-                    font.family: theme ? theme.fontFamily : "sans-serif"
-                    font.pixelSize: q.askEnToCn ? 22 : 15
-                    font.bold: q.askEnToCn === true
-                    fontSizeMode: Text.HorizontalFit
-                    minimumPixelSize: q.askEnToCn ? 17 : 12
+                    id: promptText
+                    y: Math.max(0, (promptPane.height-height)/2)
+                    x: 5
+                    width: promptPane.width - 10
+                    horizontalAlignment: Text.AlignHCenter
+                    text: (q.prompt || "") + (q.promptPhonetic ? "   /" + q.promptPhonetic + "/" : "")
+                    textFormat: Text.PlainText
+                    color: theme.textPrimary
+                    font.pixelSize: root.askEnToCn ? 15 : 12
+                    font.bold: true
+                    font.family: theme.fontFamily
                     wrapMode: Text.Wrap
-                    maximumLineCount: q.askEnToCn ? 2 : 3
-                    elide: Text.ElideRight
                 }
-                Text {
-                    visible: !!q.promptPhonetic
-                    text: q.promptPhonetic ? "[" + q.promptPhonetic + "]" : ""
-                    color: theme ? theme.accentAlt : "#F0B45A"
-                    font.family: theme ? theme.fontFamily : "sans-serif"
-                    font.pixelSize: 11
+            }
+
+            CardFace {
+                id: practiceBack
+                anchors.fill: parent
+                theme: root.theme
+                roomy: true
+                showBack: practice.answered
+                opacity: Math.max(0, (practice.expansion - 0.35) / 0.65)
+                visible: opacity > 0
+                enabled: practice.expansion === 1 && !settle.running
+                prompt: q.prompt || ""
+                phonetic: q.promptPhonetic || ""
+                answer: q.answer || ""
+                answerPhonetic: q.answerPhonetic || ""
+                example: q.example || []
+                englishPrompt: root.askEnToCn
+            }
+
+            Row {
+                id: hint
+                objectName: "practiceNext"
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.right: parent.right
+                anchors.rightMargin: 9
+                spacing: -7
+                opacity: practiceBack.opacity
+                visible: practice.answered
+                AppIcon { kind: "back"; width: 17; height: 17; ink: theme.accentText }
+                AppIcon { kind: "back"; width: 17; height: 17; ink: theme.accentText; opacity: 0.55 }
+            }
+
+            // 在 Flickable 内观察拖动。先确定方向，再让横滑独占本次手势。
+            MouseArea {
+                parent: practiceBack.contentItem
+                anchors.fill: parent
+                property point start
+                property bool ignoreSwipe
+                onPressed: {
+                    start = mapToItem(practice, mouse.x, mouse.y);
+                    ignoreSwipe = false;
+                }
+                onPositionChanged: {
+                    if (!pressed || ignoreSwipe) return;
+                    var pos = mapToItem(practice, mouse.x, mouse.y);
+                    var dx = pos.x - start.x;
+                    var dy = pos.y - start.y;
+                    if (!preventStealing) {
+                        if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+                        if (-dx < 1.4 * Math.abs(dy)) { ignoreSwipe = true; return; }
+                        preventStealing = true;
+                    }
+                    practicePrompt.x = Math.max(-practice.width, Math.min(0, dx));
+                }
+                onReleased: {
+                    var tapHint = !ignoreSwipe && !preventStealing && start.x > practice.width - 38
+                                  && Math.abs(start.y - practice.height / 2) < 23;
+                    preventStealing = false;
+                    var next = tapHint || practicePrompt.x <= -practice.width * 0.2;
+                    if (next || practicePrompt.x !== 0) {
+                        settle.to = next ? -practice.width : 0;
+                        settle.start();
+                    }
+                }
+                onCanceled: {
+                    preventStealing = false;
+                    practicePrompt.x = 0;
                 }
             }
         }
 
-        Column {
-            width: parent.width
-            spacing: 6
+        // 2×2 选项区
+        Grid {
+            id: optGrid
+            objectName: "practiceOptions"
+            visible: practice.expansion < 1
+            enabled: !practice.answered
+            anchors.top: practicePrompt.bottom
+            anchors.topMargin: 6
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: practice.height - practice.promptHeight - anchors.topMargin
+            columns: 2
+            columnSpacing: 6
+            rowSpacing: 6
 
             Repeater {
-                model: q.options ? q.options : []
-                delegate: OptionButton {
-                    theme: root.theme
-                    width: parent.width
-                    height: implicitHeight
-                    text: modelData
-                    enabled: !root.resolved && root.wrongPicks.indexOf(index) < 0
-                    markedCorrect: index === root.correctPick
-                    markedWrong: root.wrongPicks.indexOf(index) >= 0
-                    faded: root.resolved
-                    onClicked: root.choose(index)
+                model: (q && q.options) ? q.options : []
+                delegate: Rectangle {
+                    objectName: "reviewOption" + index
+                    readonly property bool isCorrectPick: q.correctPick === index
+                    readonly property bool isWrongPick: (q.wrongPicks || []).indexOf(index) >= 0
+                    width: (optGrid.width - 6) / 2
+                    height: (optGrid.height - 6) / 2
+                    radius: 9
+                    color: isCorrectPick ? theme.successSoft
+                         : isWrongPick ? theme.dangerSoft
+                         : (optMa.pressed ? theme.surfaceRaised : theme.surface)
+                    border.width: 1
+                    border.color: Qt.darker(color, 1.22)
+                    scale: optMa.pressed ? 0.96 : 1.0
+                    Behavior on scale { NumberAnimation { duration: 70 } }
+
+                    ScrollPane {
+                        id: optionPane
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        contentHeight: Math.max(height, optionText.height)
+                        Text {
+                            id: optionText
+                            y: (optionPane.contentHeight - height)/2
+                            x: 3
+                            width: optionPane.width - 6
+                            horizontalAlignment: Text.AlignHCenter
+                            text: modelData
+                            textFormat: Text.PlainText
+                            color: isCorrectPick ? theme.success : isWrongPick ? theme.danger : theme.textSecondary
+                            font.pixelSize: 11
+                            font.family: theme.fontFamily
+                            wrapMode: Text.Wrap
+                        }
+                        MouseArea {
+                            id: optMa
+                            anchors.fill: parent
+                            enabled: !root.resolved
+                            onClicked: if (wordController) wordController.answerReview(index)
+                        }
+                    }
                 }
             }
         }
 
-        Text {
-            width: parent.width
-            visible: root.firstPick >= 0
-            text: root.resolved ? "答对了，继续保持节奏。" : "答错了，再试一次。"
-            color: root.resolved
-                   ? (theme ? theme.success : "#8CD879")
-                   : (theme ? theme.danger : "#FF7A7A")
-            font.family: theme ? theme.fontFamily : "sans-serif"
-            font.pixelSize: 10
-            horizontalAlignment: Text.AlignHCenter
-        }
-
-        ProgressBar {
-            theme: root.theme
-            width: parent.width
-            value: (q.total && q.total > 0) ? ((q.index ? q.index : 0) / q.total) : 0
-            fillColor: theme ? theme.accent : "#78D6C6"
-        }
-
-        Item { width: 1; height: 3 }
     }
 }

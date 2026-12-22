@@ -41,6 +41,10 @@ void Stmt::bind(int index, qint64 value) {
     if (m_stmt) sqlite3_bind_int64(m_stmt, index, value);
 }
 
+void Stmt::bind(int index, double value) {
+    if (m_stmt) sqlite3_bind_double(m_stmt, index, value);
+}
+
 void Stmt::bind(int index, const QString& value) {
     if (!m_stmt) return;
     const QByteArray utf8 = value.toUtf8();
@@ -53,12 +57,20 @@ bool Stmt::step() {
     return sqlite3_step(m_stmt) == SQLITE_ROW;
 }
 
+bool Stmt::execute() {
+    return m_stmt && sqlite3_step(m_stmt) == SQLITE_DONE;
+}
+
 int Stmt::columnInt(int col) const {
     return m_stmt ? sqlite3_column_int(m_stmt, col) : 0;
 }
 
 qint64 Stmt::columnInt64(int col) const {
     return m_stmt ? sqlite3_column_int64(m_stmt, col) : 0;
+}
+
+double Stmt::columnDouble(int col) const {
+    return m_stmt ? sqlite3_column_double(m_stmt, col) : 0.0;
 }
 
 QString Stmt::columnText(int col) const {
