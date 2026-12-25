@@ -7,12 +7,14 @@ Item {
     property var theme
     signal done()
     signal requestExtraStudy(int count)
+    signal requestPracticeAgain()
 
     readonly property var s: wordController ? wordController.currentSummary : ({})
     readonly property int total: s.total || 0
     readonly property int correct: s.correct || 0
     readonly property int wrong: s.wrong || 0
-    readonly property bool canAddNew: wordController && !wordController.hasUnfinishedStudy
+    readonly property bool isPractice: !!s.isPractice
+    readonly property bool canAddNew: !isPractice && wordController && !wordController.hasUnfinishedStudy
                                      && wordController.newRemainingCount === 0
                                      && wordController.totalWords > wordController.learnedCount
 
@@ -101,10 +103,19 @@ Item {
             PillButton {
                 objectName: "summaryDone"
                 theme: root.theme
-                primary: !root.canAddNew
-                width: root.canAddNew ? 100 : 120
+                primary: !root.canAddNew && !root.isPractice
+                width: root.canAddNew ? 100 : (root.isPractice ? 106 : 120)
                 text: "返回主页"
                 onClicked: root.done()
+            }
+            PillButton {
+                objectName: "practiceAgain"
+                visible: root.isPractice
+                theme: root.theme
+                primary: true
+                width: 106
+                text: "再来一轮"
+                onClicked: root.requestPracticeAgain()
             }
             Repeater {
                 model: root.canAddNew ? [5,10] : []

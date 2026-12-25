@@ -17,14 +17,16 @@ Item {
 
     Column {
         anchors.top: topBar.bottom
-        anchors.topMargin: 6
+        anchors.topMargin: 4
         x: 8
         width: parent.width - 16
-        spacing: 4
+        spacing: 3
 
         Repeater {
             model: [
                 { label: "每日目标", key: "dailyNewLimit", values: [5,10,20,30,50] },
+                { label: "自由练习", key: "practiceCount", values: [5,10,20,30,50],
+                  labels: ["5词","10词","20词","30词","50词"] },
                 { label: "休息提醒", key: "reminderMinutes", values: [0,5,10,15,20,30,60],
                   labels: ["关","5分","10分","15分","20分","30分","60分"] },
                 { label: "选词方式", key: "wordOrderMode", values: [0,1], labels: ["全库随机","按词频"] },
@@ -35,7 +37,7 @@ Item {
                 readonly property var spec: modelData
                 readonly property int current: wordController ? wordController[spec.key] : -1
                 width: parent.width
-                height: 29
+                height: 24
                 spacing: 4
                 Text {
                     width: 58
@@ -62,7 +64,7 @@ Item {
                             renderType: Text.NativeRendering
                             text: setting.spec.labels ? setting.spec.labels[index] : modelData
                             color: selected ? "#FFFFFF" : theme.textSecondary
-                            font.pixelSize: 11
+                            font.pixelSize: 10
                             font.bold: selected
                             font.family: theme.fontFamily
                         }

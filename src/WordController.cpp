@@ -162,6 +162,7 @@ void WordController::setBaseDir(const QString& dir) {
     }
     m_dict.scan(m_dictsDir);
     m_dailyNewLimit = qBound(5, m_user.getSettingInt(QStringLiteral("daily_new_limit"), 20), 100);
+    m_practiceCount = qBound(5, m_user.getSettingInt(QStringLiteral("practice_count"), 20), 100);
     m_wordOrderMode = qBound(0, m_user.getSettingInt(QStringLiteral("word_order_mode"), 0), 1);
     m_reviewMode = qBound(0, m_user.getSettingInt(QStringLiteral("review_mode"), 0), 2);
     m_reminderMinutes = qBound(0, m_user.getSettingInt(QStringLiteral("reminder_minutes"), 0), 60);
@@ -173,6 +174,7 @@ void WordController::setBaseDir(const QString& dir) {
     emit dictChanged();
     emit statsChanged();
     emit dailyNewLimitChanged();
+    emit practiceCountChanged();
     emit wordOrderModeChanged();
     emit reviewModeChanged();
     emit reminderMinutesChanged();
@@ -297,6 +299,128 @@ QVariantList WordController::forgetfulWordList() {
     return out;
 }
 
+QVariantMap WordController::heatmapData(int weeks) {
+    weeks = qBound(1, weeks, 53);
+    const QDate todayDate = QDate::currentDate();
+    const QString todayKey = todayDate.toString(Qt::ISODate);
+    const QDate currentWeekMonday = todayDate.addDays(-(todayDate.dayOfWeek() - 1));
+    const QDate startDate = currentWeekMonday.addDays(-7 * (weeks - 1));
+
+    QMap<QString, DailyActivity> activityMap;
+    if (m_user.isOpen()) {
+        for (const DailyActivity& item : m_user.dailyActivities(startDate.toString(Qt::ISODate), todayKey))
+            activityMap.insert(item.day, item);
+    }
+    const double pendingToday = m_pendingSeconds.value(todayKey);
+    if (pendingToday > 0.0) {
+        DailyActivity& item = activityMap[todayKey];
+        item.day = todayKey;
+        item.studySeconds += pendingToday;
+    }
+
+    int maxTotal = 0;
+    int activeDays = 0;
+    int totalWords = 0;
+    int longestStreak = 0;
+    int run = 0;
+    for (QDate date = startDate; date <= todayDate; date = date.addDays(1)) {
+        const auto it = activityMap.constFind(date.toString(Qt::ISODate));
+        if (it != activityMap.constEnd() &&
+            (it->learned > 0 || it->reviewed > 0 || it->studySeconds > 0.0)) {
+            const int total = it->learned + it->reviewed;
+            maxTotal = qMax(maxTotal, total);
+            totalWords += total;
+            ++activeDays;
+            ++run;
+            longestStreak = qMax(longestStreak, run);
+        } else {
+            run = 0;
+        }
+    }
+
+    const int cap = qMax(maxTotal, qMax(m_dailyNewLimit, 4));
+    QVariantList cells;
+    cells.reserve(weeks * 7);
+    int todayIndex = -1;
+
+    QVariantList months;
+    int lastMonthWeek = -10;
+    int firstMonthWeek = -1;
+
+    for (int w = 0; w < weeks; ++w) {
+        int monthStart = 0;
+        for (int d = 0; d < 7; ++d) {
+            const QDate date = startDate.addDays(w * 7 + d);
+            const bool isFuture = date > todayDate;
+            const bool isToday = date == todayDate;
+            if (!isFuture && date.day() == 1 && monthStart == 0) monthStart = date.month();
+
+            const QString key = date.toString(Qt::ISODate);
+            int learned = 0;
+            int reviewed = 0;
+            double seconds = 0.0;
+            if (!isFuture) {
+                const auto it = activityMap.constFind(key);
+                if (it != activityMap.constEnd()) {
+                    learned = it->learned;
+                    reviewed = it->reviewed;
+                    seconds = it->studySeconds;
+                }
+            }
+            const int total = learned + reviewed;
+            int level = -1;
+            if (!isFuture) {
+                if (total <= 0 && seconds <= 0.0) level = 0;
+                else if (total <= 0 || total * 4 <= cap) level = 1;
+                else if (total * 2 <= cap) level = 2;
+                else if (total * 4 <= cap * 3) level = 3;
+                else level = 4;
+            }
+            if (isToday) todayIndex = cells.size();
+
+            cells.append(QVariantMap{
+                {QStringLiteral("day"), key},
+                {QStringLiteral("month"), date.month()},
+                {QStringLiteral("dateNum"), date.day()},
+                {QStringLiteral("learned"), learned},
+                {QStringLiteral("reviewed"), reviewed},
+                {QStringLiteral("total"), total},
+                {QStringLiteral("seconds"), int(qRound(seconds))},
+                {QStringLiteral("level"), level},
+                {QStringLiteral("isToday"), isToday},
+                {QStringLiteral("isFuture"), isFuture}
+            });
+        }
+
+        if (w > 0 && monthStart > 0 && w - lastMonthWeek >= 3) {
+            if (firstMonthWeek < 0) firstMonthWeek = w;
+            months.append(QVariantMap{
+                {QStringLiteral("week"), w},
+                {QStringLiteral("label"), QStringLiteral("%1月").arg(monthStart)}
+            });
+            lastMonthWeek = w;
+        }
+    }
+
+    if (firstMonthWeek < 0 || firstMonthWeek >= 3) {
+        months.prepend(QVariantMap{
+            {QStringLiteral("week"), 0},
+            {QStringLiteral("label"), QStringLiteral("%1月").arg(startDate.month())}
+        });
+    }
+
+    return QVariantMap{
+        {QStringLiteral("weeks"), weeks},
+        {QStringLiteral("todayIndex"), todayIndex},
+        {QStringLiteral("streakDays"), m_user.isOpen() ? streakDays() : 0},
+        {QStringLiteral("longestStreak"), longestStreak},
+        {QStringLiteral("activeDays"), activeDays},
+        {QStringLiteral("totalWords"), totalWords},
+        {QStringLiteral("months"), months},
+        {QStringLiteral("cells"), cells}
+    };
+}
+
 bool WordController::selectDict(const QString& dictId) {
     if (isActiveSession() && !persistSession()) return false;
     if (!openDict(dictId)) return false;
@@ -319,6 +443,14 @@ void WordController::setDailyNewLimit(int n) {
     m_user.setSettingInt(QStringLiteral("daily_new_limit"), n);
     emit dailyNewLimitChanged();
     emit statsChanged();
+}
+
+void WordController::setPracticeCount(int n) {
+    n = qBound(5, n, 100);
+    if (n == m_practiceCount) return;
+    m_practiceCount = n;
+    m_user.setSettingInt(QStringLiteral("practice_count"), n);
+    emit practiceCountChanged();
 }
 
 void WordController::setWordOrderMode(int mode) {
@@ -445,6 +577,7 @@ bool WordController::startPractice() {
         return false;
     }
     shuffle(pool);
+    if (pool.size() > m_practiceCount) pool.resize(m_practiceCount);
     return beginReview(pool, ModeRandomReview);
 }
 
@@ -574,7 +707,8 @@ void WordController::refreshReviewQuestion() {
         if (!entry.isValid() || m_dict.isExcluded(id)) { m_review.removeWord(id); continue; }
         resetItemTimer();
         const WordState state = m_user.wordState(m_dict.currentDictId(), id);
-        if (m_review.mixedDirection() && m_review.currentIsCounted() && !m_review.answerSubmitted() &&
+        if (m_sessionMode != ModeRandomReview && m_review.mixedDirection() &&
+            m_review.currentIsCounted() && !m_review.answerSubmitted() &&
             state.enToCnReviews != state.cnToEnReviews)
             m_review.setDirection(id, state.enToCnReviews < state.cnToEnReviews);
         const bool enToCn = m_review.askEnToCn();
@@ -829,6 +963,7 @@ void WordController::finishReview() {
                 ? QStringLiteral("今日全部完成") : QStringLiteral("本次学习完成"));
         m_currentSummary = {
             {QStringLiteral("kind"), study ? QStringLiteral("study") : QStringLiteral("review")},
+            {QStringLiteral("isPractice"), mode == ModeRandomReview},
             {QStringLiteral("title"), title}, {QStringLiteral("total"), total},
             {QStringLiteral("correct"), correct}, {QStringLiteral("wrong"), wrong},
             {QStringLiteral("accuracy"), total > 0 ? double(correct) / total : 0.0},

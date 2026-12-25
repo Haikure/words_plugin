@@ -65,6 +65,13 @@ struct ForgetfulWordStats {
     qint64 lastLapseAt = 0;
 };
 
+struct DailyActivity {
+    QString day;
+    int learned = 0;
+    int reviewed = 0;
+    double studySeconds = 0.0;
+};
+
 // 会话断点，slot 区分学习和自由练习；6 仅保留旧存档编号。
 struct SessionSnapshot {
     int     mode = 0;          // 0无 / 1旧学习 / 2 FSRS / 3旧巩固 / 5自由练习
@@ -132,6 +139,8 @@ public:
     int  todayReviewed(const QString& day);  // 当天复习过的不同单词数
     // 连续打卡天数：从 endDay 往前数连续有学习/复习记录的天数。
     int  streakDays(const QString& endDay);
+    // 查询 [startDay, endDay] 闭区间内每日有效学习/复习活动（按日期升序）。
+    QVector<DailyActivity> dailyActivities(const QString& startDay, const QString& endDay);
 
     // ---- 会话断点 ----
     SessionSnapshot loadSession(int slot = 0); // 0 读取最近保存的会话

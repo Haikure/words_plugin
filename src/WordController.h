@@ -30,6 +30,7 @@ class WordController : public QObject {
     Q_PROPERTY(int dueReviewCount READ dueReviewCount NOTIFY statsChanged)
     Q_PROPERTY(int forgetfulWordCount READ forgetfulWordCount NOTIFY statsChanged)
     Q_PROPERTY(int dailyNewLimit READ dailyNewLimit WRITE setDailyNewLimit NOTIFY dailyNewLimitChanged)
+    Q_PROPERTY(int practiceCount READ practiceCount WRITE setPracticeCount NOTIFY practiceCountChanged)
     Q_PROPERTY(int wordOrderMode READ wordOrderMode WRITE setWordOrderMode NOTIFY wordOrderModeChanged)
     Q_PROPERTY(int reviewMode READ reviewMode WRITE setReviewMode NOTIFY reviewModeChanged)
     Q_PROPERTY(int reminderMinutes READ reminderMinutes WRITE setReminderMinutes NOTIFY reminderMinutesChanged)
@@ -60,6 +61,7 @@ public:
     int dueReviewCount() const;
     int forgetfulWordCount() const;
     int dailyNewLimit() const { return m_dailyNewLimit; }
+    int practiceCount() const { return m_practiceCount; }
     int wordOrderMode() const { return m_wordOrderMode; }
     int reviewMode() const { return m_reviewMode; }
     int reminderMinutes() const { return m_reminderMinutes; }
@@ -75,7 +77,9 @@ public:
     Q_INVOKABLE QVariantList dictList();
     Q_INVOKABLE bool selectDict(const QString& dictId);
     Q_INVOKABLE QVariantList forgetfulWordList();
+    Q_INVOKABLE QVariantMap heatmapData(int weeks = 52);
     Q_INVOKABLE void setDailyNewLimit(int n);
+    Q_INVOKABLE void setPracticeCount(int n);
     Q_INVOKABLE void setWordOrderMode(int mode);
     Q_INVOKABLE void setReviewMode(int mode);
     Q_INVOKABLE void setReminderMinutes(int minutes);
@@ -105,6 +109,7 @@ signals:
     void dictChanged();
     void statsChanged();
     void dailyNewLimitChanged();
+    void practiceCountChanged();
     void wordOrderModeChanged();
     void reviewModeChanged();
     void reminderMinutesChanged();
@@ -151,6 +156,7 @@ private:
 
     int m_sessionMode = 0;
     int m_dailyNewLimit = 20;
+    int m_practiceCount = 20;
     int m_wordOrderMode = 0; // 0=随机, 1=按词频
     int m_reviewMode = 0;
     int m_reminderMinutes = 0;

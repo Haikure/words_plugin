@@ -6,12 +6,20 @@ Item {
     property var theme
     property string title: ""
     property string rightText: ""
+    property string rightIcon: ""
+    property color rightBg: theme ? theme.accentSoft : "#25303C"
+    property color rightBorder: theme ? theme.accentLine : "#335C84"
+    property color rightInk: theme ? theme.accentText : "#8BB0D6"
+    property color rightIconInk: rightInk
+    property bool rightClickable: false
+    property string rightObjectName: ""
     property string actionIcon: ""
     property string actionText: ""
     property bool actionEnabled: true
     property bool showBack: true
 
     signal backClicked()
+    signal rightClicked()
     signal actionClicked()
 
     height: 30
@@ -81,22 +89,52 @@ Item {
         spacing: 5
 
         Rectangle {
-            visible: root.rightText !== ""
+            objectName: root.rightObjectName
+            visible: root.rightText !== "" || root.rightIcon !== ""
             anchors.verticalCenter: parent.verticalCenter
-            height: 18
-            width: rightLbl.implicitWidth + 10
-            radius: 9
-            color: theme.accentSoft
+            height: 19
+            width: rightRow.implicitWidth + (root.rightIcon !== "" ? 11 : 10)
+            radius: 9.5
+            color: root.rightClickable && rightMa.pressed && rightMa.containsMouse
+                   ? Qt.lighter(root.rightBg, 1.2) : root.rightBg
             border.width: 1
-            border.color: theme.accentLine
+            border.color: root.rightBorder
+            scale: root.rightClickable && rightMa.pressed && rightMa.containsMouse ? 0.93 : 1.0
+            Behavior on scale { NumberAnimation { duration: 70 } }
 
-            Text {
-                id: rightLbl
+            Row {
+                id: rightRow
                 anchors.centerIn: parent
-                text: root.rightText
-                color: theme.accentText
-                font.pixelSize: 10
-                font.family: theme.fontFamily
+                spacing: 3
+
+                AppIcon {
+                    visible: root.rightIcon !== ""
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 13
+                    height: 13
+                    kind: root.rightIcon
+                    ink: root.rightIconInk
+                }
+
+                Text {
+                    id: rightLbl
+                    visible: root.rightText !== ""
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.rightText
+                    color: root.rightInk
+                    font.pixelSize: 10
+                    font.bold: root.rightClickable
+                    font.family: theme.fontFamily
+                }
+            }
+
+            MouseArea {
+                id: rightMa
+                enabled: root.rightClickable
+                preventStealing: true
+                anchors.fill: parent
+                anchors.margins: -3
+                onClicked: root.rightClicked()
             }
         }
 

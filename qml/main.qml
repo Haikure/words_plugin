@@ -115,6 +115,13 @@ Rectangle {
             active: root.openedPages.indexOf("forgetful") >= 0
             sourceComponent: forgetfulComp
         }
+        Loader {
+            anchors.fill: parent
+            visible: root.internalPage === "heatmap"
+            enabled: visible
+            active: root.openedPages.indexOf("heatmap") >= 0
+            sourceComponent: heatmapComp
+        }
     }
     Loader {
         id: pageLoader
@@ -142,6 +149,7 @@ Rectangle {
             onRequestForgetfulWords: root.showPage("forgetful")
             onRequestDictSelect: root.showPage("dictSelect")
             onRequestSettings: root.showPage("settings")
+            onRequestHeatmap: root.showPage("heatmap")
             onRequestExit: root.exitPlugin()
         }
     }
@@ -167,6 +175,13 @@ Rectangle {
         }
     }
     Component {
+        id: heatmapComp
+        HeatmapPage {
+            theme: appTheme
+            onBack: root.internalPage = "home"
+        }
+    }
+    Component {
         id: studyComp
         StudyPage {
             theme: appTheme
@@ -186,6 +201,7 @@ Rectangle {
             theme: appTheme
             onDone: if (wordController) wordController.goHome()
             onRequestExtraStudy: root.startExtraSession(count)
+            onRequestPracticeAgain: root.startSession("practice")
         }
     }
 

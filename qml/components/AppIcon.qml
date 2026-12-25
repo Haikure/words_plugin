@@ -106,6 +106,16 @@ Canvas {
             ctx.stroke();
             ctx.beginPath();
             ctx.arc(12, 12, 4.4, 0, Math.PI*2);
+        } else if (kind === "flame") {
+            ctx.moveTo(13.2, 1.8);
+            ctx.bezierCurveTo(14.0, 5.8, 19.8, 8.6, 19.6, 14.3);
+            ctx.bezierCurveTo(19.5, 18.8, 16.2, 21.8, 12.0, 21.8);
+            ctx.bezierCurveTo(7.5, 21.8, 4.3, 18.6, 4.4, 14.1);
+            ctx.bezierCurveTo(4.5, 10.6, 6.4, 8.2, 8.0, 6.2);
+            ctx.bezierCurveTo(7.9, 8.8, 8.8, 10.6, 10.3, 11.2);
+            ctx.bezierCurveTo(9.4, 7.6, 10.8, 4.2, 13.2, 1.8);
+            ctx.closePath();
+            ctx.lineWidth = 1.9;
         }
         ctx.stroke();
         if (hatch) Hatch.fill(ctx, 24, 24, ink, 3.6, 1.05);

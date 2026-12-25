@@ -13,6 +13,7 @@ Item {
     signal requestForgetfulWords()
     signal requestDictSelect()
     signal requestSettings()
+    signal requestHeatmap()
     signal requestExit()
 
     readonly property int newCount:      wordController ? wordController.newRemainingCount : 0
@@ -34,8 +35,18 @@ Item {
         anchors.right: parent.right
         theme: root.theme
         title: "背单词"
-        rightText: root.streak > 0 ? ("打卡 " + root.streak + "天") : ""
+        rightIcon: "flame"
+        rightText: "连续 " + root.streak + "天"
+        rightClickable: true
+        rightObjectName: "openHeatmap"
+        rightBg: root.streak > 0 ? theme.accentAltSoft : theme.surfaceRaised
+        rightBorder: root.streak > 0
+                     ? Qt.rgba(theme.accentAlt.r, theme.accentAlt.g, theme.accentAlt.b, 0.55)
+                     : theme.border
+        rightInk: root.streak > 0 ? theme.accentAlt : theme.textFaint
+        rightIconInk: root.streak > 0 ? theme.accentAlt : theme.textFaint
         onBackClicked: root.requestExit()
+        onRightClicked: root.requestHeatmap()
     }
 
     Row {

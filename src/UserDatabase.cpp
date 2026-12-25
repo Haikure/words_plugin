@@ -2,6 +2,7 @@
 
 #include <QDate>
 #include <QDateTime>
+#include <QMap>
 #include <cmath>
 
 namespace word {
@@ -546,6 +547,42 @@ int UserDatabase::streakDays(const QString& endDay) {
         }
     }
     return streak;
+}
+
+QVector<DailyActivity> UserDatabase::dailyActivities(const QString& startDay, const QString& endDay) {
+    QMap<QString, DailyActivity> byDay;
+    {
+        Stmt stmt = m_db.prepare(QStringLiteral(
+            "SELECT day,learned,study_seconds FROM daily_stat WHERE day>=? AND day<=?"));
+        stmt.bind(1, startDay);
+        stmt.bind(2, endDay);
+        while (stmt.step()) {
+            const QString day = stmt.columnText(0);
+            DailyActivity& item = byDay[day];
+            item.day = day;
+            item.learned = stmt.columnInt(1);
+            item.studySeconds = stmt.columnDouble(2);
+        }
+    }
+    {
+        Stmt stmt = m_db.prepare(QStringLiteral(
+            "SELECT day,count(*) FROM daily_review_word WHERE day>=? AND day<=? GROUP BY day"));
+        stmt.bind(1, startDay);
+        stmt.bind(2, endDay);
+        while (stmt.step()) {
+            const QString day = stmt.columnText(0);
+            DailyActivity& item = byDay[day];
+            item.day = day;
+            item.reviewed = stmt.columnInt(1);
+        }
+    }
+    QVector<DailyActivity> out;
+    out.reserve(byDay.size());
+    for (auto it = byDay.cbegin(); it != byDay.cend(); ++it) {
+        if (it->learned > 0 || it->reviewed > 0 || it->studySeconds > 0.0)
+            out.append(*it);
+    }
+    return out;
 }
 
 // ------------------------- 会话断点 -------------------------

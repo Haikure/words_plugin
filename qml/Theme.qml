@@ -37,6 +37,13 @@ Item {
     readonly property color easy:          "#68B5E8"
     readonly property color easySoft:      "#1D2E3B"
 
+    // 打卡热力图五级色阶（与深色表面及 theme.success 衔接）
+    readonly property color heat0:         "#23252E"
+    readonly property color heat1:         "#1E3F2C"
+    readonly property color heat2:         "#2F6848"
+    readonly property color heat3:         "#4B9769"
+    readonly property color heat4:         "#6CC484"
+
     // 保留本插件字体：加载 qml/ 下的 LXGWWenKai-Regular.ttf，失败时回退微软雅黑
     readonly property string fontFileName: "LXGWWenKai-Regular.ttf"
     readonly property string fallbackFontFamily: "Microsoft YaHei"
