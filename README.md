@@ -63,11 +63,13 @@ words_plugin/
 ```bash
 # 配置xmake
 xmake f --qt="<your_qt_path>" --arch=arm64-v8a --toolchain=zigcc --cross=aarch64-linux-gnu.2.27 -m release -vD
-# 构建
-xmake
+# 构建并打包
+./pack.sh
 ```
 
 SQLite 由 xmake 包管理器按目标架构提供。产物为 `build/linux/arm64-v8a/release/libwords_plugin.so`。
+
+打包脚本在项目根目录生成 `words_plugin.zip`，可从 [Releases](https://github.com/Haikure/words_plugin/releases) 下载发布包。GitHub Actions 支持手动构建并下载 artifact；推送 tag 后会自动发布，发布正文直接使用 [CHANGELOG.md](CHANGELOG.md)。
 
 主机验证（使用临时词库和进度，不访问真实用户数据）：
 
@@ -93,7 +95,7 @@ words_plugin/
 └── dicts/
 ```
 
-`userdata/user.db`（学习进度、设置、统计）会在插件首次运行时自动创建，**勿手动删除**，否则进度丢失。
+`userdata/user.db`（学习进度、设置、统计）会在插件首次运行时自动创建，更新时默认保留。升级前请查看 [CHANGELOG.md](CHANGELOG.md) 中的词库和 FSRS 数据重置建议；删除 `userdata/` 会清空学习进度、复习历史、会话断点、设置和统计。
 
 ---
 

@@ -1,8 +1,8 @@
 .xmake
 build
-AGENTS.md
 words_plugin.zip
 words_plugin
+.words-package.*/
 __pycache__/
 *.py[cod]
 tests/
